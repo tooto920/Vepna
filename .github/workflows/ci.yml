@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-quality:
+    name: API — lint, types, unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install package with dev extras
+        run: pip install -e ".[dev]"
+      - name: Ruff lint
+        run: ruff check src tests scripts
+      - name: Ruff format check
+        run: ruff format --check src tests scripts
+      - name: mypy (strict)
+        run: mypy src
+      - name: Unit tests
+        run: pytest -q -m "not integration"
+
+  api-integration:
+    name: API — integration tests (Postgres + Redis)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vepna_migrate
+          POSTGRES_PASSWORD: vepna_migrate
+          POSTGRES_DB: vepna_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vepna_migrate -d vepna_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      MIGRATE_DATABASE_URL: postgresql+psycopg://vepna_migrate:vepna_migrate@localhost:5432/vepna_test
+      APP_DB_PASSWORD: vepna_app_test
+      TEST_MIGRATE_DATABASE_URL: postgresql+psycopg://vepna_migrate:vepna_migrate@localhost:5432/vepna_test
+      TEST_APP_DATABASE_URL: postgresql+psycopg://vepna_app:vepna_app_test@localhost:5432/vepna_test
+      VEPNA_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install package with dev extras
+        run: pip install -e ".[dev]"
+      - name: Wait for Postgres
+        run: |
+          python - <<'PY'
+          import time, psycopg
+          for _ in range(60):
+              try:
+                  psycopg.connect("host=localhost user=vepna_migrate password=vepna_migrate dbname=vepna_test").close()
+                  raise SystemExit(0)
+              except Exception:
+                  time.sleep(1)
+          raise SystemExit("postgres did not become ready")
+          PY
+      - name: Run baseline migration
+        run: alembic upgrade head
+      - name: Full test suite (unit + integration incl. RLS isolation)
+        run: pytest -q
+
+  web-quality:
+    name: Web — lint, types, unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: ESLint
+        run: npm run lint
+      - name: TypeScript check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+
+  secrets-scan:
+    name: Secrets scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  images:
+    name: Build & scan container images
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    needs: [api-quality, web-quality]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t vepna-api:${{ github.sha }} apps/api
+      - name: Build web image
+        run: docker build -t vepna-web:${{ github.sha }} apps/web
+      - name: Trivy scan (API image)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: vepna-api:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "true"
+      - name: Trivy scan (web image)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: vepna-web:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: "true"

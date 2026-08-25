@@ -1,0 +1,111 @@
+/* =============================================================================
+   Vepna design tokens — single source of truth
+   -----------------------------------------------------------------------------
+   Every visual constant used across the app resolves to a token defined here.
+   Components must never hardcode raw hex values, pixel spacings outside the
+   4 px grid, ad-hoc radii/shadows/durations, or z-indexes.
+
+   Principles (DESIGN_SYSTEM.md):
+   - black/white/grayscale foundation, ONE restrained accent
+   - 4 px spacing grid: allowed steps 4·8·12·16·24·32·48·64·80
+   - controlled radii, subtle shadows, purposeful 150–250 ms motion
+   - WCAG AA: ink-500 is the lightest approved body-text colour on white;
+     ink-400 is decorative only (placeholders, disabled glyphs)
+============================================================================= */
+
+:root {
+  /* --- Surfaces ---------------------------------------------------------- */
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-muted: #fafafa; /* gray-50  — alternating sections            */
+  --surface-sunken: #f4f4f5; /* gray-100 — hovers, wells, code backgrounds */
+
+  /* --- Ink (grayscale ramp) ---------------------------------------------- */
+  --ink-900: #18181b; /* primary headings/body        17.4:1 on white */
+  --ink-700: #3f3f46; /* strong secondary             10.3:1          */
+  --ink-600: #52525b; /* secondary text                7.1:1          */
+  --ink-500: #71717a; /* captions/meta (AA minimum)    4.8:1          */
+  --ink-400: #a1a1aa; /* DECORATIVE ONLY: placeholders, disabled      */
+
+  /* --- Lines (borders) ---------------------------------------------------- */
+  --line: #e4e4e7; /* hairlines, dividers                          */
+  --line-strong: #d4d4d8; /* form controls, emphasized separators         */
+
+  /* --- Accent (petrol/teal — used sparingly: actions, links, focus) ------- */
+  --accent-50: #f0fdfa;
+  --accent-100: #ccfbf1;
+  --accent-600: #0d9488;
+  --accent-700: #0f766e; /* primary action bg / link text   5.3:1 on white */
+  --accent-800: #115e59; /* hover state                     6.8:1 on white */
+
+  /* --- Semantic pairs ------------------------------------------------------
+     "-bg" tints pair with "-text" foregrounds (contrast-checked ≥ 4.5:1).
+     Status is NEVER conveyed by colour alone: badges always carry an icon or
+     a visible text label.                                              */
+  --success: #047857;
+  --success-bg: #d1fae5;
+  --success-text: #065f46;
+
+  --warning: #b45309;
+  --warning-bg: #fef3c7;
+  --warning-text: #92400e;
+
+  --danger: #b91c1c;
+  --danger-800: #991b1b; /* danger hover */
+  --danger-bg: #fee2e2;
+  --danger-text: #991b1b;
+
+  --info: #0369a1;
+  --info-bg: #e0f2fe;
+  --info-text: #075985;
+
+  /* --- Typography ----------------------------------------------------------
+     Scale (size/line-height). Weights limited to 400·500·600·700.
+     Inter (OFL, self-hosted via next/font) covers Czech diacritics fully.  */
+  --font-sans-fallback: ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* --- Spacing (4 px grid; numeric suffix = px) --------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  /* --- Radii (controlled: small controls → large overlays) ---------------- */
+  --radius-sm: 6px; /* buttons, inputs, chips  */
+  --radius-md: 10px; /* cards                   */
+  --radius-lg: 14px; /* modals, popovers        */
+  --radius-full: 999px;
+
+  /* --- Shadows (subtle; elevation communicates layering only) ------------- */
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-md: 0 4px 16px rgb(0 0 0 / 0.08);
+  --shadow-lg: 0 16px 40px rgb(0 0 0 / 0.14);
+
+  /* --- Motion ---------------------------------------------------------------
+     fast = micro-interactions · normal = standard transitions ·
+     slow = overlays/entering layers. Easing: swift-out default, gentle spring
+     reserved for floating layers. Respect prefers-reduced-motion (globals). */
+  --duration-fast: 150ms;
+  --duration-normal: 200ms;
+  --duration-slow: 250ms;
+  --ease-swift: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+
+  /* --- Z-index layers ------------------------------------------------------ */
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-overlay: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+
+  /* --- Layout ---------------------------------------------------------------- */
+  --container-max: 1120px;
+  --header-height: 64px;
+}

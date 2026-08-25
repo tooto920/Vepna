@@ -1,0 +1,183 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+/* -----------------------------------------------------------------------------
+   Token → utility mapping (Tailwind v4 theme).
+   `inline` keeps utilities pointing at the :root vars, so overriding a token
+   (e.g. future dark mode) restyles the whole app without touching components.
+----------------------------------------------------------------------------- */
+@theme inline {
+  /* Fonts */
+  --font-sans: var(--font-inter), var(--font-sans-fallback);
+
+  /* Surfaces & ink */
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-muted: var(--surface-muted);
+  --color-surface-sunken: var(--surface-sunken);
+
+  --color-ink-900: var(--ink-900);
+  --color-ink-700: var(--ink-700);
+  --color-ink-600: var(--ink-600);
+  --color-ink-500: var(--ink-500);
+  --color-ink-400: var(--ink-400);
+
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  /* Accent */
+  --color-accent-50: var(--accent-50);
+  --color-accent-100: var(--accent-100);
+  --color-accent-600: var(--accent-600);
+  --color-accent-700: var(--accent-700);
+  --color-accent-800: var(--accent-800);
+
+  /* Semantic */
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-success-text: var(--success-text);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-warning-text: var(--warning-text);
+  --color-danger: var(--danger);
+  --color-danger-800: var(--danger-800);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-text: var(--danger-text);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-info-text: var(--info-text);
+
+  /* Type scale — every size carries an intentional line-height.
+     Usage: text-display · text-h1 · text-h2 · text-h3 ·
+            text-body-lg · text-body · text-body-sm · text-caption          */
+  --text-display: 2.5rem; /* 40/48 */
+  --text-display--line-height: 3rem;
+  --text-display--letter-spacing: -0.025em;
+  --text-h1: 2rem; /* 32/40 */
+  --text-h1--line-height: 2.5rem;
+  --text-h1--letter-spacing: -0.02em;
+  --text-h2: 1.5rem; /* 24/32 */
+  --text-h2--line-height: 2rem;
+  --text-h2--letter-spacing: -0.015em;
+  --text-h3: 1.25rem; /* 20/28 */
+  --text-h3--line-height: 1.75rem;
+  --text-h3--letter-spacing: -0.01em;
+  --text-body-lg: 1.0625rem; /* 17/28 */
+  --text-body-lg--line-height: 1.75rem;
+  --text-body: 1rem; /* 16/24 */
+  --text-body--line-height: 1.5rem;
+  --text-body-sm: 0.875rem; /* 14/20 */
+  --text-body-sm--line-height: 1.25rem;
+  --text-caption: 0.8125rem; /* 13/20 */
+  --text-caption--line-height: 1.25rem;
+
+  /* Radii, shadows */
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+}
+
+/* -----------------------------------------------------------------------------
+   Base layer
+----------------------------------------------------------------------------- */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--color-surface);
+    color: var(--color-ink-900);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Numeric data aligns in columns (stats, tables) */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Single consistent focus treatment (WCAG 2.4.7). Colour + shape, ≥3:1.
+     No border-radius override — outlines follow each element's own radius. */
+  :focus-visible {
+    outline: 2px solid var(--accent-700);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: var(--accent-100);
+    color: var(--ink-900);
+  }
+
+  /* Motion is an enhancement, never a requirement. */
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* -----------------------------------------------------------------------------
+   Components
+----------------------------------------------------------------------------- */
+@layer components {
+  .container-page {
+    max-width: var(--container-max);
+    margin-inline: auto;
+    padding-inline: var(--space-4);
+  }
+  @media (min-width: 768px) {
+    .container-page {
+      padding-inline: var(--space-6);
+    }
+  }
+
+  /* Liquid glass — reserved for the ONE functional floating layer: sticky nav.
+     Legibility comes from the high-opacity fill; blur is progressive
+     enhancement with a solid fallback. No glow, no gradients.               */
+  .surface-glass {
+    background-color: rgb(255 255 255 / 0.85);
+    border-bottom: 1px solid var(--line);
+  }
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    .surface-glass {
+      background-color: rgb(255 255 255 / 0.72);
+      -webkit-backdrop-filter: blur(12px) saturate(1.4);
+      backdrop-filter: blur(12px) saturate(1.4);
+    }
+  }
+
+  /* Skip link — first focusable element on every page. */
+  .skip-link {
+    position: absolute;
+    top: var(--space-2);
+    left: var(--space-2);
+    z-index: var(--z-toast);
+    transform: translateY(calc(-100% - var(--space-4)));
+    background-color: var(--ink-900);
+    color: #fff;
+    padding: var(--space-2) var(--space-4);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-body-sm);
+    font-weight: 500;
+    transition: transform var(--duration-fast) var(--ease-swift);
+  }
+  .skip-link:focus-visible {
+    transform: translateY(0);
+  }
+}

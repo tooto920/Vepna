@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+Dockerfile
+.dockerignore
+.gitignore
+README.md
+*.log
+.env*
+!.env.example
+coverage
+vitest.*.ts
+eslint.config.mjs
