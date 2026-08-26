@@ -170,7 +170,7 @@
     z-index: var(--z-toast);
     transform: translateY(calc(-100% - var(--space-4)));
     background-color: var(--ink-900);
-    color: #fff;
+    color: var(--surface);
     padding: var(--space-2) var(--space-4);
     border-radius: var(--radius-sm);
     font-size: var(--text-body-sm);
