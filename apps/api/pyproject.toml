@@ -15,7 +15,7 @@ dependencies = [
     "structlog==24.4.0",
     "prometheus-client==0.21.0",
     "argon2-cffi==23.1.0",
-    "uuid6==2024.7.10",
+    "uuid6==2025.0.1",
     "httpx==0.27.2",
 ]
 
