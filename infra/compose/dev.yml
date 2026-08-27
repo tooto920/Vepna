@@ -6,7 +6,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-vepna}
       POSTGRES_USER: ${POSTGRES_USER:-vepna_migrate}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vepna_migrate_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the ignored .env file}
+      VEPNA_APP_DB_PASSWORD: ${VEPNA_APP_DB_PASSWORD:?Set VEPNA_APP_DB_PASSWORD in the ignored .env file}
+      VEPNA_RETAIN_DB_PASSWORD: ${VEPNA_RETAIN_DB_PASSWORD:?Set VEPNA_RETAIN_DB_PASSWORD in the ignored .env file}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -37,7 +39,7 @@ services:
     build:
       context: ../../apps/api
     environment:
-      MIGRATE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vepna_migrate}:${POSTGRES_PASSWORD:-vepna_migrate_dev}@postgres:5432/${POSTGRES_DB:-vepna}
+      MIGRATE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vepna_migrate}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the ignored .env file}@postgres:5432/${POSTGRES_DB:-vepna}
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,7 +52,7 @@ services:
     environment:
       VEPNA_ENVIRONMENT: dev
       VEPNA_LOG_JSON: "false"
-      VEPNA_DATABASE_URL: postgresql+psycopg://vepna_app:vepna_app_dev@postgres:5432/${POSTGRES_DB:-vepna}
+      VEPNA_DATABASE_URL: postgresql+psycopg://vepna_app:${VEPNA_APP_DB_PASSWORD:?Set VEPNA_APP_DB_PASSWORD in the ignored .env file}@postgres:5432/${POSTGRES_DB:-vepna}
       VEPNA_REDIS_URL: redis://redis:6379/0
       VEPNA_CORS_ORIGINS: '["http://localhost:3000"]'
       VEPNA_AI_PROVIDER: fake

@@ -54,7 +54,9 @@ def _request() -> Request:
 
 
 @pytest.mark.asyncio
-async def test_login_rate_limit_blocks_ip_or_account_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_login_rate_limit_blocks_ip_or_account_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(rate_limit, "get_settings", lambda: Settings(environment="test"))
     monkeypatch.setattr(rate_limit, "_redis_client", lambda _url: _Redis([21, True, 1, True]))
 

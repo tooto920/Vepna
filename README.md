@@ -43,7 +43,7 @@ The migrations are run from `apps/api` with
 runtime API must use a separate `VEPNA_DATABASE_URL` role with RLS enabled.
 
 For a complete local stack, copy `.env.example` to `.env` and run
-`docker compose -f infra/compose/dev.yml up --build`. In a second terminal,
+`docker compose --env-file .env -f infra/compose/dev.yml up --build`. In a second terminal,
 set `VEPNA_DEV_SEED_PASSWORD` (12+ characters) and run the one-shot seed
 command documented in [`infra/README.md`](infra/README.md). The seed is
 development-only and never supplies production credentials.

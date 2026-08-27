@@ -6,7 +6,7 @@
 # =============================================================================
 
 COMPOSE_FILE := infra/compose/dev.yml
-COMPOSE      := docker compose -f $(COMPOSE_FILE)
+COMPOSE      := docker compose --env-file .env -f $(COMPOSE_FILE)
 
 .PHONY: help dev down logs ps migrate seed test-api-unit test-api-integration \
         lint-api fmt-api typecheck-api lint-web test-web build-web ci-local clean

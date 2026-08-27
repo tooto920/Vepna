@@ -1,20 +1,22 @@
 # Vepna development stack
 
-The development stack is intentionally local-only and uses disposable
-credentials. It starts PostgreSQL 16, Redis 7, the Alembic migration job, the
-FastAPI API and the Next.js web image:
+The development stack is intentionally local-only. Copy `.env.example` to
+the ignored `.env` file and replace all database password placeholders before
+starting it. The stack starts PostgreSQL 16, Redis 7, the Alembic migration
+job, the FastAPI API and the Next.js web image:
 
 ```bash
-docker compose -f infra/compose/dev.yml up --build
+docker compose --env-file .env -f infra/compose/dev.yml up --build
 ```
 
 The first run creates named volumes and applies all migrations before the API
 starts. Seed realistic users and learning data after the stack is healthy:
 
 ```bash
-docker compose -f infra/compose/dev.yml run --rm \
+export VEPNA_DEV_SEED_PASSWORD='choose-a-local-password-with-12-or-more-characters'
+docker compose --env-file .env -f infra/compose/dev.yml run --rm \
   -e VEPNA_ENVIRONMENT=dev \
-  -e MIGRATE_DATABASE_URL=postgresql+psycopg://vepna_migrate:vepna_migrate_dev@postgres:5432/vepna \
+  -e VEPNA_DEV_SEED_PASSWORD \
   migrate python scripts/seed_dev.py
 ```
 
