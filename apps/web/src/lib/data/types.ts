@@ -66,6 +66,7 @@ export function lessonStatus(
   detail: Pick<CourseDetail, "lessons" | "completedLessonCount">,
 ): LessonStatus {
   const index = detail.lessons.findIndex((l) => l.order === lesson.order);
+  if (index === -1) return "locked";
   if (index < detail.completedLessonCount) return "completed";
   if (index === detail.completedLessonCount) return "current";
   // Next-up lesson is available; everything after is locked until then.
@@ -127,12 +128,18 @@ export interface Material {
 }
 
 export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} kB`;
 }
 
 export function formatDateCs(iso: string): string {
-  const d = new Date(iso);
+  // Date-only values are calendar dates, not UTC instants; noon avoids a
+  // previous-day shift in time zones west of UTC.
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? new Date(`${iso}T12:00:00`)
+    : new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString("cs-CZ", {
     day: "numeric",
     month: "numeric",

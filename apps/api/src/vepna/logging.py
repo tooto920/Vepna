@@ -8,6 +8,7 @@
 
 import contextvars
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -18,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def new_request_id() -> str:
@@ -76,7 +78,11 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        rid = request.headers.get("X-Request-ID") or new_request_id()
+        candidate = request.headers.get("X-Request-ID", "")
+        # Client correlation IDs are useful, but must not become a log/header
+        # injection vector or an unbounded label. Invalid values are replaced
+        # with a server-generated ID.
+        rid = candidate if _REQUEST_ID_RE.fullmatch(candidate) else new_request_id()
         token = request_id_var.set(rid)
         try:
             response = await call_next(request)

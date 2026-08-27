@@ -57,9 +57,10 @@ Components should align to a common grid.
 
 ## Typography
 
-Use a properly licensed web font.
-
-Do not use Apple's proprietary SF fonts in production.
+Use a locally bundled, properly licensed web font when one is available. The
+current shell intentionally uses a system UI fallback so production builds are
+fully offline and do not download fonts from a third party. Do not make a
+runtime request to a font CDN.
 
 Use a limited type scale.
 

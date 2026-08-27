@@ -8,7 +8,7 @@
 ----------------------------------------------------------------------------- */
 @theme inline {
   /* Fonts */
-  --font-sans: var(--font-inter), var(--font-sans-fallback);
+  --font-sans: var(--font-sans-fallback);
 
   /* Surfaces & ink */
   --color-surface: var(--surface);

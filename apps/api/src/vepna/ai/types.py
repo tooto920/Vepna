@@ -5,6 +5,7 @@ depends only on these types plus the ``InferenceEngine`` protocol — never on a
 concrete provider.
 """
 
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -22,6 +23,10 @@ class ChatMessage:
     role: Role
     content: str
 
+    def __post_init__(self) -> None:
+        if len(self.content) > 100_000:
+            raise ValueError("message content exceeds the 100000 character limit")
+
 
 @dataclass(frozen=True, slots=True)
 class ChatParams:
@@ -32,6 +37,14 @@ class ChatParams:
     stop: tuple[str, ...] = ()
     timeout_s: float = 60.0
     stream: bool = False
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.max_tokens <= 8192:
+            raise ValueError("max_tokens must be between 1 and 8192")
+        if not math.isfinite(self.temperature) or not 0 <= self.temperature <= 2:
+            raise ValueError("temperature must be finite and between 0 and 2")
+        if not math.isfinite(self.timeout_s) or not 0 < self.timeout_s <= 300:
+            raise ValueError("timeout_s must be finite and between 0 and 300 seconds")
 
 
 @dataclass(frozen=True, slots=True)

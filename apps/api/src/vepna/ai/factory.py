@@ -63,6 +63,7 @@ def build_engine_from_settings() -> InferenceEngine:
         return OpenAICompatEngine(
             base_url=settings.ai_base_url or OPENROUTER_BASE_URL,
             model=settings.ai_model,
+            timeout_s=settings.ai_request_timeout_s,
             api_key=settings.openrouter_api_key,
             extra_headers=_OPENROUTER_EXTRA_HEADERS,
             retry_policy=retry_policy,
@@ -75,6 +76,7 @@ def build_engine_from_settings() -> InferenceEngine:
     return OpenAICompatEngine(
         base_url=settings.ai_base_url or OLLAMA_BASE_URL,
         model=settings.ai_model,
+        timeout_s=settings.ai_request_timeout_s,
         api_key=None,
         retry_policy=retry_policy,
         breaker=breaker,

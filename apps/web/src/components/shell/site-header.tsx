@@ -7,6 +7,7 @@ export const NAV_ITEMS = [
   { href: "/#platforma", label: "Platforma" },
   { href: "/#pro-skoly", label: "Pro školy" },
   { href: "/#bezpecnost", label: "Bezpečnost" },
+  { href: "/learn", label: "Výuka" },
   { href: "/status", label: "Stav systému" },
 ] as const;
 
@@ -61,6 +62,16 @@ export function SiteHeader() {
           </nav>
 
           <div className="flex items-center gap-2">
+            <Link
+              href="/login"
+              className={buttonStyles({
+                variant: "ghost",
+                size: "sm",
+                className: "hidden sm:inline-flex",
+              })}
+            >
+              Přihlásit se
+            </Link>
             <Link
               href="/status"
               className={buttonStyles({

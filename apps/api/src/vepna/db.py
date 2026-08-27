@@ -23,6 +23,9 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from vepna.config import get_settings
+from vepna.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -44,7 +47,7 @@ def _get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
-async def tenant_session(
+async def db_session(
     org_id: UUID | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Yield a session bound to a single transaction.
@@ -66,6 +69,12 @@ async def tenant_session(
         await session.close()
 
 
+# Keep the original name as the explicit tenant-aware API used by existing
+# callers. New code may use db_session when the transaction is intentionally
+# global (for example, resolving a session token before loading membership).
+tenant_session = db_session
+
+
 async def check_database_connection() -> bool:
     """Lightweight readiness probe: SELECT 1 as the app role."""
     try:
@@ -75,7 +84,10 @@ async def check_database_connection() -> bool:
             return bool(result.scalar_one() == 1)
         finally:
             await session.close()
-    except Exception:
+    except Exception as exc:
+        # Readiness must degrade safely, but an outage should still be visible
+        # to operators without logging connection strings or query details.
+        logger.warning("database_readiness_failed", error_type=type(exc).__name__)
         return False
 
 

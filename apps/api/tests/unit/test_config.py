@@ -30,3 +30,24 @@ def test_validate_database_url_rejects_wrong_scheme() -> None:
 
 def test_validate_database_url_accepts_valid() -> None:
     validate_database_url("postgresql+psycopg://vepna_app:x@localhost:5432/vepna")
+
+
+def test_database_url_errors_do_not_echo_credentials() -> None:
+    secret_url = "postgresql+psycopg://vepna_app:super-secret@"
+    with pytest.raises(ValueError, match="malformed") as excinfo:
+        validate_database_url(secret_url)
+    assert "super-secret" not in str(excinfo.value)
+
+
+def test_settings_reject_unbounded_ai_configuration() -> None:
+    with pytest.raises(ValueError):
+        Settings(ai_max_attempts=0)
+    with pytest.raises(ValueError):
+        Settings(ai_request_timeout_s=0)
+    with pytest.raises(ValueError):
+        Settings(cors_origins=["*"])
+
+
+def test_cors_origins_are_normalized_to_origins() -> None:
+    settings = Settings(cors_origins=["http://localhost:3000/"])
+    assert settings.cors_origins == ["http://localhost:3000"]

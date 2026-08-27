@@ -1,0 +1,76 @@
+"use client";
+
+import { FormEvent, useState } from "react";
+import { useRouter } from "next/navigation";
+import { apiClient, ApiClientError } from "@/lib/api-client";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+
+export function LoginForm() {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [organizationSlug, setOrganizationSlug] = useState("school-a");
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      await apiClient.login({
+        email: email.trim(),
+        password,
+        organization_slug: organizationSlug.trim().toLowerCase(),
+      });
+      router.push("/learn");
+      router.refresh();
+    } catch (requestError) {
+      setError(
+        requestError instanceof ApiClientError
+          ? requestError.message
+          : "Přihlášení se nepodařilo. Zkuste to znovu.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="flex flex-col gap-5" noValidate>
+      <TextField
+        label="E-mail"
+        type="email"
+        autoComplete="username"
+        value={email}
+        onChange={(event) => setEmail(event.target.value)}
+        required
+      />
+      <TextField
+        label="Heslo"
+        type="password"
+        autoComplete="current-password"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+        required
+      />
+      <TextField
+        label="Identifikátor školy"
+        hint="Například school-a"
+        value={organizationSlug}
+        onChange={(event) => setOrganizationSlug(event.target.value)}
+        required
+        pattern="[a-z0-9][a-z0-9-]*"
+      />
+      {error ? (
+        <p role="alert" className="rounded-sm border border-danger-bg bg-danger-bg/40 p-3 text-body-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+      <Button type="submit" loading={loading} className="w-full">
+        Přihlásit se
+      </Button>
+    </form>
+  );
+}

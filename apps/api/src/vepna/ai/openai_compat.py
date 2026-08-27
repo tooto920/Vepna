@@ -23,6 +23,7 @@ Security rules enforced here:
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -46,6 +47,8 @@ logger = get_logger(__name__)
 
 DEFAULT_TIMEOUT_S = 60.0
 _HEALTH_TIMEOUT_S = 10.0
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_STREAM_CHARS = 1_000_000
 
 
 class OpenAICompatEngine:
@@ -56,6 +59,7 @@ class OpenAICompatEngine:
         *,
         base_url: str,
         model: str,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
         api_key: SecretStr | None = None,
         extra_headers: dict[str, str] | None = None,
         retry_policy: RetryPolicy | None = None,
@@ -65,6 +69,9 @@ class OpenAICompatEngine:
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be finite and > 0")
+        self._timeout_s = timeout_s
         self._api_key = api_key
         self._extra_headers = dict(extra_headers or {})
         self._retry_policy = retry_policy or RetryPolicy()
@@ -72,7 +79,8 @@ class OpenAICompatEngine:
         self._sleep = sleep  # injectable for tests; None → asyncio.sleep
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            timeout=DEFAULT_TIMEOUT_S,
+            timeout=timeout_s,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
             transport=transport,
         )
 
@@ -92,6 +100,10 @@ class OpenAICompatEngine:
         params: ChatParams,
         on_token: TokenCallback | None = None,
     ) -> ChatResult:
+        if not messages:
+            raise ValueError("at least one chat message is required")
+        if len(messages) > 100:
+            raise ValueError("too many chat messages")
         # Gating, retries, and breaker accounting are owned by the resilience
         # executor (single choke point) — no outer acquire here, which would
         # deadlock HALF_OPEN recovery by consuming the single probe slot.
@@ -138,7 +150,7 @@ class OpenAICompatEngine:
             "/chat/completions",
             json=self._payload(messages, params, stream=stream),
             headers=self._headers(),
-            timeout=params.timeout_s,
+            timeout=min(params.timeout_s, self._timeout_s),
         )
         started = time.perf_counter()
         try:
@@ -150,8 +162,11 @@ class OpenAICompatEngine:
         except httpx.TransportError as exc:
             raise TransientProviderError(f"transport:{type(exc).__name__}") from exc
 
-        self._raise_for_status(response)
-        return self._parse_completion(response, started)
+        try:
+            self._raise_for_status(response)
+            return self._parse_completion(response, started)
+        finally:
+            await response.aclose()
 
     # -------------------------------------------------------------- streaming
 
@@ -163,6 +178,7 @@ class OpenAICompatEngine:
         started: float,
     ) -> ChatResult:
         parts: list[str] = []
+        streamed_chars = 0
         usage = Usage()
         finish_reason: str | None = None
         try:
@@ -181,6 +197,9 @@ class OpenAICompatEngine:
             async for delta, chunk_usage, chunk_finish in self._iter_sse_deltas(response):
                 if delta:
                     parts.append(delta)
+                    streamed_chars += len(delta)
+                    if streamed_chars > _MAX_STREAM_CHARS:
+                        raise PermanentProviderError("response_too_large")
                     if on_token is not None:
                         await on_token(delta)
                 if chunk_usage is not None:
@@ -223,6 +242,8 @@ class OpenAICompatEngine:
             except json.JSONDecodeError as exc:
                 logger.warning("ai_provider_malformed_stream_chunk")
                 raise PermanentProviderError("malformed_stream_chunk") from exc
+            if not isinstance(chunk, dict):
+                raise PermanentProviderError("invalid_stream_chunk_shape")
             choices = chunk.get("choices") or []
             delta_text = ""
             finish: str | None = None
@@ -244,6 +265,8 @@ class OpenAICompatEngine:
     # ---------------------------------------------------------------- parsing
 
     def _parse_completion(self, response: httpx.Response, started: float) -> ChatResult:
+        if len(response.content) > _MAX_RESPONSE_BYTES:
+            raise PermanentProviderError("response_too_large")
         latency_ms = int((time.perf_counter() - started) * 1000)
         try:
             body = response.json()
@@ -253,11 +276,16 @@ class OpenAICompatEngine:
                 content_type=response.headers.get("content-type", ""),
             )
             raise PermanentProviderError("malformed_json") from exc
+        if not isinstance(body, dict):
+            logger.warning("ai_provider_invalid_response_shape")
+            raise PermanentProviderError("invalid_response_shape")
         choices = body.get("choices")
-        if not isinstance(choices, list) or not choices:
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             logger.warning("ai_provider_missing_choices")
             raise PermanentProviderError("missing_choices")
         message = choices[0].get("message") or {}
+        if not isinstance(message, dict):
+            raise PermanentProviderError("invalid_message_shape")
         raw_usage = body.get("usage") or {}
         usage = Usage(
             tokens_in=int(raw_usage.get("prompt_tokens") or 0),
@@ -299,13 +327,16 @@ class OpenAICompatEngine:
             response = await self._client.get(
                 "/models",
                 headers=self._headers(),
-                timeout=_HEALTH_TIMEOUT_S,
+                timeout=min(_HEALTH_TIMEOUT_S, self._timeout_s),
             )
         except httpx.HTTPError as exc:
             return EngineHealth(healthy=False, detail=f"unreachable:{type(exc).__name__}")
-        if response.status_code == 200:
-            return EngineHealth(healthy=True)
-        return EngineHealth(healthy=False, detail=f"http_{response.status_code}")
+        try:
+            if response.status_code == 200:
+                return EngineHealth(healthy=True)
+            return EngineHealth(healthy=False, detail=f"http_{response.status_code}")
+        finally:
+            await response.aclose()
 
 
 def _parse_retry_after(value: str | None) -> float | None:

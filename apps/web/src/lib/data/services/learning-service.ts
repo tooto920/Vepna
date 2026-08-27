@@ -18,6 +18,7 @@ import type {
   Exercise,
   Lesson,
   SchoolOverview,
+  SchoolClassRow,
   StudentProgress,
   SubmissionRow,
   UpcomingTask,
@@ -28,7 +29,7 @@ import { DataServiceError, simulateLoad, type LoadScenario } from "@/lib/data/se
 /* ------------------------------------------------------------------- courses */
 
 export async function getCourses(scenario: LoadScenario = "ok"): Promise<Course[]> {
-  return simulateLoad(scenario, () => structuredClone(DEMO_COURSES));
+  return simulateLoad(scenario, () => (scenario === "empty" ? [] : structuredClone(DEMO_COURSES)));
 }
 
 export async function getCourseDetail(
@@ -40,12 +41,13 @@ export async function getCourseDetail(
     const lessons = DEMO_LESSONS_BY_COURSE[courseId];
     if (!base || !lessons) throw new DataServiceError("Kurz nebyl nalezen.");
     // Progress reflects live demo-store completions (mark-as-completed works).
-    const completed = lessons.filter((l) => demoStore.completedLessonIds.has(l.id)).length;
+    const visibleLessons = scenario === "empty" ? [] : lessons;
+    const completed = visibleLessons.filter((l) => demoStore.completedLessonIds.has(l.id)).length;
     return {
       ...structuredClone(base),
       completedLessonCount: completed,
-      progressPercent: Math.round((completed / lessons.length) * 100),
-      lessons: structuredClone(lessons),
+      progressPercent: visibleLessons.length ? Math.round((completed / visibleLessons.length) * 100) : 0,
+      lessons: structuredClone(visibleLessons),
     };
   });
 }
@@ -53,7 +55,7 @@ export async function getCourseDetail(
 /* ---------------------------------------------------------------- exercises */
 
 export async function getExercises(scenario: LoadScenario = "ok"): Promise<Exercise[]> {
-  return simulateLoad(scenario, () => structuredClone(DEMO_EXERCISES));
+  return simulateLoad(scenario, () => (scenario === "empty" ? [] : structuredClone(DEMO_EXERCISES)));
 }
 
 export async function getExercise(id: string, scenario: LoadScenario = "ok"): Promise<Exercise> {
@@ -95,6 +97,15 @@ export async function getStudentDashboard(scenario: LoadScenario = "ok"): Promis
   achievements: Achievement[];
 }> {
   return simulateLoad(scenario, () => {
+    if (scenario === "empty") {
+      return {
+        continueLearning: [],
+        overallPercent: 0,
+        activity: [],
+        tasks: [],
+        achievements: [],
+      };
+    }
     const activeCourses = DEMO_COURSES.filter((c) => c.progressPercent >= 0 && c.progressPercent < 100);
     const continueLearning: ContinueLearningItem[] = activeCourses.map((course) => ({
       course,
@@ -116,21 +127,52 @@ export async function getStudentDashboard(scenario: LoadScenario = "ok"): Promis
 }
 
 export async function getTeacherDashboard(scenario: LoadScenario = "ok"): Promise<{
-  classes: typeof TEACHER_CLASSES;
+  classes: SchoolClassRow[];
   submissions: SubmissionRow[];
 }> {
-  return simulateLoad(scenario, () => ({ classes: [...TEACHER_CLASSES], submissions: RECENT_SUBMISSIONS }));
+  return simulateLoad(scenario, () => ({
+    classes: scenario === "empty" ? [] : Array.from(TEACHER_CLASSES),
+    submissions: scenario === "empty" ? [] : structuredClone(RECENT_SUBMISSIONS),
+  }));
 }
 
 export async function getSchoolOverview(scenario: LoadScenario = "ok"): Promise<SchoolOverview> {
-  return simulateLoad(scenario, () => structuredClone(SCHOOL_OVERVIEW));
+  return simulateLoad(scenario, () =>
+    scenario === "empty"
+      ? {
+          totalStudents: 0,
+          activeStudentsThisWeek: 0,
+          totalTeachers: 0,
+          classCount: 0,
+          averageProgress: 0,
+          classes: [],
+          engagementTrend: [],
+          progressTrend: [],
+          trendLabels: [],
+          coursePerformance: [],
+          recentActivity: [],
+        }
+      : structuredClone(SCHOOL_OVERVIEW),
+  );
 }
 
 export async function getStrugglingStudents(scenario: LoadScenario = "ok") {
-  return simulateLoad(scenario, () => [...STRUGGLING_STUDENTS]);
+  return simulateLoad(scenario, () => (scenario === "empty" ? [] : structuredClone(STRUGGLING_STUDENTS)));
 }
 
 export async function getStudentProgress(scenario: LoadScenario = "ok"): Promise<StudentProgress> {
-  return simulateLoad(scenario, () => structuredClone(STUDENT_PROGRESS));
+  return simulateLoad(scenario, () =>
+    scenario === "empty"
+      ? {
+          overallPercent: 0,
+          completedLessons: 0,
+          totalLessons: 0,
+          solvedExercises: 0,
+          totalExercises: 0,
+          currentStreakDays: 0,
+          activityDays: [],
+          skills: [],
+        }
+      : structuredClone(STUDENT_PROGRESS),
+  );
 }
-

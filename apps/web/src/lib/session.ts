@@ -11,7 +11,11 @@ import type { DemoUser, Role } from "@/lib/data/types";
  * the backend. Real auth will replace this module without touching pages.
  */
 
-export const DEMO_ROLE_COOKIE = "vepna_demo_role";
+// The __Host- prefix prevents subdomain/path cookie shadowing in production.
+// Local development keeps an unprefixed cookie because browsers reject
+// __Host- cookies over plain HTTP.
+export const DEMO_ROLE_COOKIE =
+  process.env.NODE_ENV === "production" ? "__Host-vepna_demo_role" : "vepna_demo_role";
 
 export async function getDemoSession(): Promise<DemoUser | null> {
   const store = await cookies();

@@ -159,6 +159,15 @@ def test_retry_policy_validation() -> None:
     assert 401 not in RETRYABLE_STATUS_CODES  # auth errors are never retried
 
 
+def test_retry_policy_rejects_invalid_bounds() -> None:
+    with pytest.raises(ValueError):
+        RetryPolicy(max_attempts=0)
+    with pytest.raises(ValueError):
+        RetryPolicy(base_delay_s=-1)
+    with pytest.raises(ValueError):
+        RetryPolicy(base_delay_s=2, max_delay_s=1)
+
+
 async def test_sleep_signature_compatible_with_asyncio() -> None:
     # Guard against signature drift if asyncio.sleep is used directly.
     await asyncio.sleep(0)

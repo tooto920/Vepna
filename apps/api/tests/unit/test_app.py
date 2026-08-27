@@ -20,6 +20,10 @@ def test_healthz_is_always_available() -> None:
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
     assert response.headers["x-request-id"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-security-policy"] == (
+        "default-src 'none'; frame-ancestors 'none'"
+    )
 
 
 def test_readyz_degrades_without_database() -> None:
@@ -53,6 +57,24 @@ def test_docs_disabled_in_production() -> None:
         assert client.get("/openapi.json").status_code == 404
         # Ops endpoints stay available for infrastructure probes.
         assert client.get("/healthz").status_code == 200
+        assert client.get("/healthz").headers["strict-transport-security"].startswith("max-age=")
+
+
+def test_openapi_exposes_the_first_vertical_slice() -> None:
+    with make_client() as client:
+        response = client.get("/openapi.json")
+    assert response.status_code == 200
+    paths = response.json()["paths"]
+    assert "/classes" in paths
+    assert "/courses/{course_id}/lessons" in paths
+    assert "/assignments/{assignment_id}/submissions" in paths
+
+
+def test_invalid_request_id_is_replaced() -> None:
+    with make_client() as client:
+        response = client.get("/healthz", headers={"X-Request-ID": "bad request"})
+    assert response.status_code == 200
+    assert response.headers["x-request-id"] != "bad request"
 
 
 def test_validation_errors_are_safe_and_structured() -> None:

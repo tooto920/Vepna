@@ -42,9 +42,26 @@ class ForbiddenError(VepnaError):
     public_message = "Nemáte oprávnění k této akci."
 
 
+class AuthenticationError(VepnaError):
+    """Authentication failed without revealing whether an account exists."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+    public_message = "Neplatné přihlašovací údaje."
+
+
 class ConflictError(VepnaError):
     status_code = status.HTTP_409_CONFLICT
     public_message = "Požadavek koliduje se stávajícím stavem."
+
+
+class RateLimitError(VepnaError):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    public_message = "Příliš mnoho pokusů. Zkuste to později."
+
+
+class ServiceUnavailableError(VepnaError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    public_message = "Služba je dočasně nedostupná."
 
 
 def _error_body(code: str, message: str, trace_id: str) -> dict[str, Any]:
@@ -64,6 +81,7 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(type(exc).__name__, exc.public_message, trace_id),
+            headers={"Retry-After": "3600"} if isinstance(exc, RateLimitError) else None,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -75,7 +93,12 @@ def install_error_handlers(app: FastAPI) -> None:
             "validation_error",
             path=request.url.path,
             trace_id=trace_id,
-            errors=exc.errors(),
+            # Pydantic's raw errors can contain submitted values (including
+            # passwords). Keep only structural metadata in logs.
+            errors=[
+                {"loc": [str(part) for part in error.get("loc", ())], "type": error.get("type", "")}
+                for error in exc.errors()
+            ],
         )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -95,9 +118,12 @@ def install_error_handlers(app: FastAPI) -> None:
             path=request.url.path,
             trace_id=trace_id,
         )
+        detail = exc.detail if isinstance(exc.detail, str) else "Požadavek se nezdařil."
+        if len(detail) > 200 or any(ord(char) < 32 for char in detail):
+            detail = "Požadavek se nezdařil."
         return JSONResponse(
             status_code=exc.status_code,
-            content=_error_body("HTTPError", str(exc.detail), trace_id),
+            content=_error_body("HTTPError", detail, trace_id),
             headers=getattr(exc, "headers", None),
         )
 
@@ -108,7 +134,10 @@ def install_error_handlers(app: FastAPI) -> None:
             "unhandled_exception",
             path=request.url.path,
             trace_id=trace_id,
-            exc_info=exc,
+            # Do not serialize exception messages: database/provider errors can
+            # contain credentials or submitted content. The trace ID links to
+            # server-side diagnostics handled by the process supervisor.
+            error_type=type(exc).__name__,
         )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -1,19 +1,7 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
 import { SiteFooter } from "@/components/shell/site-footer";
 import { SiteHeader } from "@/components/shell/site-header";
 import "./globals.css";
-
-/**
- * Inter — SIL Open Font License 1.1, self-hosted by next/font (no runtime
- * request to Google). Variable weight axis; subsets cover Czech diacritics:
- * latin-ext provides ě š č ř ž ý á í é ú ů ť ď ň ó.
- */
-const inter = Inter({
-  subsets: ["latin", "latin-ext"],
-  variable: "--font-inter",
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   title: {
@@ -31,7 +19,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="cs" className={inter.variable}>
+    <html lang="cs">
       <body className="flex min-h-dvh flex-col">
         <a href="#obsah" className="skip-link">
           Přeskočit na obsah

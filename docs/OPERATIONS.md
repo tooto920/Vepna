@@ -1,6 +1,13 @@
 # Vepna — Operations: Testing, Deployment, Monitoring, Backup & DR
 
-Status: **PROPOSAL** — awaiting approval before Phase 0.
+Status: **IMPLEMENTED BASELINE + ROADMAP**.
+
+Repository note: the current snapshot contains API/web foundations, identity
+and learning-domain migrations, tenant policy tests, and unit-test gates. The
+development Compose stack in `infra/compose/dev.yml` is runnable with Docker;
+CI now provisions PostgreSQL/Redis for the live RLS integration test. Full
+browser E2E and production deployment workflows described below remain roadmap
+items. CI is kept honest by executing only the checks present today.
 
 ---
 
@@ -19,7 +26,7 @@ smoke suite → manual approval → deploy prod (migrations run first, backward-
 
 | Pipeline | Stages | Gate |
 |---|---|---|
-| ci.yml | ruff+mypy+bandit · pytest unit · pytest integration (testcontainers Postgres+Redis) · authz-matrix suite · web: eslint+tsc+vitest · build images · Trivy scan · gitleaks | all must pass; no skips on main |
+| ci.yml | ruff+mypy · pytest · live PostgreSQL/Redis RLS check · web: eslint+tsc+vitest+production dependency audit · build images · Trivy scan · gitleaks | all must pass; browser E2E remains a pre-release gate |
 | e2e.yml | Playwright against compose stack with FakeEngine + axe accessibility checks | nightly + pre-release |
 | security.yml | ZAP baseline vs staging · Schemathesis fuzz of OpenAPI · dependency audit | nightly; findings → issues |
 | deploy.yml | push GHCR · ssh deploy staging/prod (`compose pull && up -d`) · healthcheck gate · smoke tests · rollback on failure | manual approval per env |

@@ -26,8 +26,9 @@ export function ProgressBar({
   className,
   tone = "accent",
 }: ProgressBarProps) {
-  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const notStarted = Math.round(percent) < 0;
+  const numericPercent = Number(percent);
+  const notStarted = !Number.isFinite(numericPercent) || numericPercent < 0;
+  const clamped = notStarted ? 0 : Math.max(0, Math.min(100, Math.round(numericPercent)));
   return (
     <div className={cn("flex items-center gap-3", className)}>
       <div

@@ -61,7 +61,7 @@
 
   /* --- Typography ----------------------------------------------------------
      Scale (size/line-height). Weights limited to 400·500·600·700.
-     Inter (OFL, self-hosted via next/font) covers Czech diacritics fully.  */
+     System UI fonts keep the build self-contained and cover Czech diacritics. */
   --font-sans-fallback: ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     Roboto, "Helvetica Neue", Arial, sans-serif;
 

@@ -1,6 +1,10 @@
 # Vepna — Database Design (PostgreSQL 16 + pgvector)
 
-Status: **PROPOSAL** — awaiting approval before Phase 0.
+Status: **IMPLEMENTED BASELINE + ROADMAP**. The identity slice and the first
+learning workflow (`school_classes`, class memberships, teacher assignments,
+courses, lessons, assignments and submissions) are implemented in migrations
+`0001_identity_tenancy.py` and `0002_learning_domain.py`. The remaining tables
+below continue to follow the expand-contract plan.
 
 ---
 
@@ -79,7 +83,7 @@ Common columns on every table unless stated: `id uuid PK DEFAULT gen_uuid7()`,
 | column | type | notes |
 |---|---|---|
 | id | uuid PK | |
-| organization_id | uuid FK→organizations NN | NULL only allowed for PLATFORM_ADMIN (enforced by CHECK) |
+| organization_id | uuid FK→organizations NN | Full-product proposal; Phase 1 keeps users global and scopes access through `memberships` |
 | email | citext NN UQ | global login handle |
 | password_hash | text NN | Argon2id encoded string |
 | full_name | text NN | minimal PII; no birth dates, no phone numbers |
@@ -103,6 +107,7 @@ via trigger or by never creating org-less users without PLATFORM_ADMIN role row.
 | column | type | notes |
 |---|---|---|
 | id | uuid PK | |
+| organization_id | uuid FK→organizations NN | copied from the authenticated membership to establish RLS context |
 | user_id | uuid FK NN | |
 | token_hash | bytea NN UQ | SHA-256 of opaque token; raw token never stored |
 | pending_mfa | boolean NN default false | elevated after TOTP verify |

@@ -34,21 +34,25 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         start = time.perf_counter()
-        response = await call_next(request)
-        duration = time.perf_counter() - start
-
-        route = request.scope.get("route")
-        route_path = getattr(route, "path", request.url.path)
-
-        HTTP_REQUESTS_TOTAL.labels(
-            method=request.method,
-            route=route_path,
-            status_code=str(response.status_code),
-        ).inc()
-        HTTP_REQUEST_DURATION_SECONDS.labels(method=request.method, route=route_path).observe(
-            duration
-        )
-        return response
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            duration = time.perf_counter() - start
+            route = request.scope.get("route")
+            # Never use the raw URL as a metric label: 404s with attacker-
+            # controlled paths would create unbounded cardinality.
+            route_path = getattr(route, "path", "__unmatched__")
+            HTTP_REQUESTS_TOTAL.labels(
+                method=request.method,
+                route=route_path,
+                status_code=str(status_code),
+            ).inc()
+            HTTP_REQUEST_DURATION_SECONDS.labels(method=request.method, route=route_path).observe(
+                duration
+            )
 
 
 def metrics_response() -> Response:

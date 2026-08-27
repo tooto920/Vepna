@@ -1,8 +1,17 @@
 # Vepna — Security Architecture & Threat Model
 
-Status: **PROPOSAL** — awaiting approval before Phase 0.
+Status: **IMPLEMENTED BASELINE** for the Phase 1 vertical slice; controls
+marked pre-production still require dedicated infrastructure before a pilot.
 Security is a top-level requirement, not a phase. This document is the reference
 for every implementation decision; deviations require an ADR.
+
+Implementation note: identity/domain models, tenant RLS, opaque server-side
+sessions, idle+absolute expiry, Redis-backed login throttling, Origin
+validation, login/logout/me routes, object-level policies, strict request
+schemas and audit events for the first workflow are implemented and covered by
+unit/adversarial tests. Uploads, distributed non-auth rate-limits, MFA, CSRF
+double-submit tokens, and AI tutor routes remain pre-production design work;
+they must not be treated as implemented controls yet.
 
 ---
 

@@ -15,8 +15,9 @@ import {
 } from "@/lib/status";
 
 /** API base URL — override per environment with NEXT_PUBLIC_API_URL. */
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE = normalizeApiBase(process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000");
 const REFRESH_INTERVAL_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 10_000;
 
 const overallTone: Record<OverallState, "neutral" | "success" | "warning" | "danger"> =
   {
@@ -40,6 +41,16 @@ function formatTime(date: Date): string {
   });
 }
 
+function normalizeApiBase(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return value.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Live system status, sourced from the real API health endpoints.
  * Status is always conveyed by text + icon; colour is only a reinforcement.
@@ -56,6 +67,12 @@ export function StatusView() {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    let timedOut = false;
+    const isCurrentRequest = () => abortRef.current === controller;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
     setRefreshing(true);
     try {
       // healthz → process liveness
@@ -64,10 +81,12 @@ export function StatusView() {
           cache: "no-store",
           signal: controller.signal,
         });
-        setApiState(response.ok ? "up" : "down");
+        if (!controller.signal.aborted && isCurrentRequest()) {
+          setApiState(response.ok ? "up" : "down");
+        }
       } catch {
-        if (controller.signal.aborted) return;
-        setApiState("down");
+        if (controller.signal.aborted && !timedOut) return;
+        if (isCurrentRequest()) setApiState("down");
       }
 
       // readyz → database reachability
@@ -77,20 +96,25 @@ export function StatusView() {
           signal: controller.signal,
         });
         let databaseUp: boolean | null = null;
-        if (response.ok) {
+        if (response.ok && !controller.signal.aborted) {
           databaseUp = parseReadyPayload(await response.json());
         }
-        setDbState(
-          databaseUp === null ? "down" : databaseUp ? "up" : "down",
-        );
+        if (isCurrentRequest()) {
+          setDbState(databaseUp === null ? "down" : databaseUp ? "up" : "down");
+        }
       } catch {
-        if (controller.signal.aborted) return;
-        setDbState("down");
+        if (controller.signal.aborted && !timedOut) return;
+        if (isCurrentRequest()) setDbState("down");
       }
 
-      setCheckedAt(new Date());
+      if (isCurrentRequest() && (!controller.signal.aborted || timedOut)) {
+        setCheckedAt(new Date());
+      }
     } finally {
-      if (!controller.signal.aborted) setRefreshing(false);
+      window.clearTimeout(timeoutId);
+      if (isCurrentRequest() && (!controller.signal.aborted || timedOut)) {
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -122,7 +146,12 @@ export function StatusView() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Badge tone={overallTone[overall]} className="text-body-sm">
+        <Badge
+          tone={overallTone[overall]}
+          className="text-body-sm"
+          role="status"
+          aria-live="polite"
+        >
           {OVERALL_LABELS[overall]}
         </Badge>
         <div className="flex items-center gap-3">
@@ -180,4 +209,3 @@ export function StatusView() {
     </div>
   );
 }
-

@@ -39,7 +39,7 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "scripts"]
+src = ["src", "tests", "alembic"]
 extend-exclude = ["alembic/versions"]
 
 [tool.ruff.lint]
@@ -83,6 +83,7 @@ markers = [
     "integration: tests requiring live Postgres/Redis (deselected by default)",
 ]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 source = ["src/vepna"]

@@ -13,6 +13,7 @@ class names.
 """
 
 import asyncio
+import math
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -45,6 +46,14 @@ class RetryPolicy:
     base_delay_s: float = 0.5
     max_delay_s: float = 8.0
 
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        if not math.isfinite(self.base_delay_s) or self.base_delay_s < 0:
+            raise ValueError("base_delay_s must be finite and >= 0")
+        if not math.isfinite(self.max_delay_s) or self.max_delay_s < self.base_delay_s:
+            raise ValueError("max_delay_s must be finite and >= base_delay_s")
+
 
 class TransientProviderError(Exception):
     """Internal signal: the failure is retryable. Never escapes this module."""
@@ -71,6 +80,8 @@ class CircuitBreaker:
     ) -> None:
         if failure_threshold < 1:
             raise ValueError("failure_threshold must be >= 1")
+        if not math.isfinite(open_seconds) or open_seconds < 0:
+            raise ValueError("open_seconds must be finite and >= 0")
         self._failure_threshold = failure_threshold
         self._open_seconds = open_seconds
         self._state = BreakerState.CLOSED

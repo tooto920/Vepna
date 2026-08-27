@@ -4,8 +4,9 @@ Wires the existing infrastructure modules into a runnable app:
 request-id logging → Prometheus metrics → global error handlers → CORS →
 health/readiness/metrics endpoints → lifespan cleanup.
 
-ROADMAP Phase 0 exit: ``make dev`` boots; fresh DB migrates; CI green.
-Non-AI endpoints never depend on AI availability (graceful degradation).
+The current repository exposes operational endpoints, AI infrastructure and
+the first identity/tenant routes. Domain features remain intentionally
+incremental; non-AI endpoints never depend on AI availability.
 """
 
 from collections.abc import AsyncIterator
@@ -17,10 +18,14 @@ from fastapi.responses import JSONResponse, Response
 
 from vepna import __version__
 from vepna.ai.factory import get_inference_engine, shutdown_inference_engine
+from vepna.auth import session_cookie_name
 from vepna.config import Settings, get_settings, validate_database_url
 from vepna.db import check_database_connection, dispose_engine
 from vepna.errors import install_error_handlers
 from vepna.logging import RequestContextMiddleware, configure_logging, get_logger
+from vepna.rate_limit import close_rate_limiter
+from vepna.routers import assignments, auth, classes, courses, organizations
+from vepna.security import OriginValidationMiddleware, SecurityHeadersMiddleware
 from vepna.telemetry import MetricsMiddleware, metrics_response
 
 logger = get_logger(__name__)
@@ -40,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         await shutdown_inference_engine()
+        await close_rate_limiter(settings.redis_url)
         await dispose_engine()
         logger.info("api_stopped")
 
@@ -57,6 +63,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # wrap everything so metrics/error logs carry the request id.
     app.add_middleware(MetricsMiddleware)
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, production=settings.is_production)
+    app.add_middleware(
+        OriginValidationMiddleware,
+        allowed_origins=settings.cors_origins,
+        cookie_name=session_cookie_name(settings),
+    )
 
     if settings.cors_origins:
         app.add_middleware(
@@ -68,6 +80,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     install_error_handlers(app)
+    app.include_router(auth.router)
+    app.include_router(organizations.router)
+    app.include_router(classes.router)
+    app.include_router(courses.router)
+    app.include_router(assignments.router)
 
     @app.get("/healthz", tags=["ops"])
     async def healthz() -> dict[str, str]:

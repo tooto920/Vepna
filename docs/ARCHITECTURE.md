@@ -1,6 +1,8 @@
 # Vepna — System Architecture
 
-Status: **PROPOSAL** — awaiting approval before Phase 0.
+Status: **IMPLEMENTED BASELINE + ROADMAP**. The modular-monolith foundation,
+identity/tenancy boundary and first learning workflow are implemented; the
+remaining product capabilities below are incremental roadmap work.
 Related: [DATABASE-DESIGN](DATABASE-DESIGN.md) · [SECURITY](SECURITY.md) ·
 [AI-AND-RAG](AI-AND-RAG.md) · [OPERATIONS](OPERATIONS.md) · [ROADMAP](ROADMAP.md)
 
@@ -80,7 +82,7 @@ market, real-time collaborative editing.
 |---|---|
 | Framework | Next.js 14+ App Router, React Server Components where sensible |
 | Language | TypeScript `strict` |
-| Styling | Tailwind CSS + custom design-token layer (black/white/gray, subtle radii, Inter typeface — full Czech diacritics support) |
+| Styling | Tailwind CSS + custom design-token layer (black/white/gray, subtle radii, system UI type stack — full Czech diacritics support) |
 | Components | In-house design system ("Vepna UI"), shadcn/ui-style primitives as base |
 | Data | TanStack Query + typed API client generated from OpenAPI |
 | State | URL state + server state; Zustand only for ephemeral UI state |
@@ -254,7 +256,7 @@ apps/web/src/app/
 ```
 
 Design system: token layer (`--color-*`, `--radius-*`, `--space-*`) enforcing the
-black/white/gray professional aesthetic; Inter font; 6px radius; dense data tables
+black/white/gray professional aesthetic; system UI type stack; 6px radius; dense data tables
 for teachers/admins vs. calmer spacing for students; WCAG 2.1 AA target verified
 by axe in CI; all interactive states keyboard-reachable; Czech typography checked
 (diacritics rendering, line-height for háčky/čárky).
