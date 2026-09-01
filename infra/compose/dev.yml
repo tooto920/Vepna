@@ -5,12 +5,13 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-vepna}
-      POSTGRES_USER: ${POSTGRES_USER:-vepna_migrate}
+      POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the ignored .env file}
+      VEPNA_MIGRATE_DB_PASSWORD: ${VEPNA_MIGRATE_DB_PASSWORD:?Set VEPNA_MIGRATE_DB_PASSWORD in the ignored .env file}
       VEPNA_APP_DB_PASSWORD: ${VEPNA_APP_DB_PASSWORD:?Set VEPNA_APP_DB_PASSWORD in the ignored .env file}
       VEPNA_RETAIN_DB_PASSWORD: ${VEPNA_RETAIN_DB_PASSWORD:?Set VEPNA_RETAIN_DB_PASSWORD in the ignored .env file}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - vepna_postgres_data:/var/lib/postgresql/data
       - ../postgres/init:/docker-entrypoint-initdb.d:ro
@@ -25,7 +26,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - vepna_redis_data:/data
     healthcheck:
@@ -39,7 +40,7 @@ services:
     build:
       context: ../../apps/api
     environment:
-      MIGRATE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vepna_migrate}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the ignored .env file}@postgres:5432/${POSTGRES_DB:-vepna}
+      MIGRATE_DATABASE_URL: postgresql+psycopg://vepna_migrate:${VEPNA_MIGRATE_DB_PASSWORD:?Set VEPNA_MIGRATE_DB_PASSWORD in the ignored .env file}@postgres:5432/${POSTGRES_DB:-vepna}
     depends_on:
       postgres:
         condition: service_healthy
@@ -55,21 +56,39 @@ services:
       VEPNA_DATABASE_URL: postgresql+psycopg://vepna_app:${VEPNA_APP_DB_PASSWORD:?Set VEPNA_APP_DB_PASSWORD in the ignored .env file}@postgres:5432/${POSTGRES_DB:-vepna}
       VEPNA_REDIS_URL: redis://redis:6379/0
       VEPNA_CORS_ORIGINS: '["http://localhost:3000"]'
-      VEPNA_AI_PROVIDER: fake
+      VEPNA_AI_ENABLED: ${VEPNA_AI_ENABLED:-false}
+      VEPNA_AI_PROVIDER: ${VEPNA_AI_PROVIDER:-ollama}
+      VEPNA_AI_MODEL: ${VEPNA_AI_MODEL:-qwen2.5-coder:7b}
+      VEPNA_AI_BASE_URL: ${VEPNA_AI_BASE_URL:-http://host.docker.internal:11434}
+      VEPNA_AI_REQUEST_TIMEOUT_S: ${VEPNA_AI_REQUEST_TIMEOUT_S:-60}
+      VEPNA_AI_MAX_RESPONSE_TOKENS: ${VEPNA_AI_MAX_RESPONSE_TOKENS:-700}
+      VEPNA_AI_MAX_RESPONSE_CHARS: ${VEPNA_AI_MAX_RESPONSE_CHARS:-12000}
+      VEPNA_AI_USER_LIMIT_PER_HOUR: ${VEPNA_AI_USER_LIMIT_PER_HOUR:-30}
+      VEPNA_AI_ORG_LIMIT_PER_DAY: ${VEPNA_AI_ORG_LIMIT_PER_DAY:-500}
+      VEPNA_AI_ORG_CONCURRENT_LIMIT: ${VEPNA_AI_ORG_CONCURRENT_LIMIT:-5}
       VEPNA_SESSION_TTL_HOURS: ${VEPNA_SESSION_TTL_HOURS:-12}
+      VEPNA_SESSION_IDLE_TIMEOUT_MINUTES: ${VEPNA_SESSION_IDLE_TIMEOUT_MINUTES:-720}
+      VEPNA_SESSION_TOUCH_INTERVAL_SECONDS: ${VEPNA_SESSION_TOUCH_INTERVAL_SECONDS:-300}
+      VEPNA_LOGIN_IP_LIMIT_PER_HOUR: ${VEPNA_LOGIN_IP_LIMIT_PER_HOUR:-20}
+      VEPNA_LOGIN_ACCOUNT_LIMIT_PER_HOUR: ${VEPNA_LOGIN_ACCOUNT_LIMIT_PER_HOUR:-10}
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
       interval: 10s
       timeout: 3s
       retries: 10
     command: ["uvicorn", "vepna.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks: [vepna]
 
   web:
@@ -77,18 +96,22 @@ services:
       context: ../../apps/web
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
     environment:
       NODE_ENV: production
     depends_on:
       api:
         condition: service_healthy
     ports:
-      - "${WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 10
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     networks: [vepna]
 
 volumes:

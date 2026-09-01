@@ -1,0 +1,23 @@
+name: vepna-ai-server
+
+services:
+  ollama:
+    image: ollama/ollama
+    ports:
+      # Set this explicitly to loopback or the dedicated server's private LAN IP.
+      # Never use 0.0.0.0 on an untrusted network.
+      - "${VEPNA_AI_BIND_ADDRESS:?Set a loopback or private LAN IP}:11434:11434"
+    volumes:
+      - vepna_ai_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  vepna_ai_models:
