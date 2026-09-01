@@ -4,6 +4,7 @@ import pytest
 
 from vepna.ai.factory import build_engine_from_settings
 from vepna.ai.fake import FakeEngine
+from vepna.ai.ollama import OllamaEngine
 from vepna.ai.openai_compat import OpenAICompatEngine
 
 
@@ -35,7 +36,7 @@ def test_ollama_provider_defaults_to_local_base_url(
 ) -> None:
     monkeypatch.setenv("VEPNA_AI_PROVIDER", "ollama")
     engine = build_engine_from_settings()
-    assert isinstance(engine, OpenAICompatEngine)
+    assert isinstance(engine, OllamaEngine)
 
 
 def test_unknown_provider_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

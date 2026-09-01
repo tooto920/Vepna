@@ -11,6 +11,10 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Role = Literal["system", "user", "assistant"]
+HealthState = Literal["online", "model_unavailable", "offline", "degraded"]
+MAX_CHAT_MESSAGES = 50
+MAX_MESSAGE_CHARS = 16_000
+MAX_TOTAL_MESSAGE_CHARS = 64_000
 
 TokenCallback = Callable[[str], Awaitable[None]]
 """Async callback invoked with each incremental text chunk during streaming."""
@@ -24,8 +28,8 @@ class ChatMessage:
     content: str
 
     def __post_init__(self) -> None:
-        if len(self.content) > 100_000:
-            raise ValueError("message content exceeds the 100000 character limit")
+        if len(self.content) > MAX_MESSAGE_CHARS:
+            raise ValueError(f"message content exceeds the {MAX_MESSAGE_CHARS} character limit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +49,8 @@ class ChatParams:
             raise ValueError("temperature must be finite and between 0 and 2")
         if not math.isfinite(self.timeout_s) or not 0 < self.timeout_s <= 300:
             raise ValueError("timeout_s must be finite and between 0 and 300 seconds")
+        if len(self.stop) > 8 or any(not value or len(value) > 100 for value in self.stop):
+            raise ValueError("stop must contain at most 8 non-empty strings of 100 characters")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,3 +78,18 @@ class EngineHealth:
 
     healthy: bool
     detail: str = ""
+    state: HealthState = "offline"
+    provider: str = ""
+    model: str = ""
+    model_available: bool | None = None
+    latency_ms: int = 0
+
+
+def validate_messages(messages: list[ChatMessage]) -> None:
+    """Enforce provider-independent prompt bounds at the abstraction boundary."""
+    if not messages:
+        raise ValueError("at least one chat message is required")
+    if len(messages) > MAX_CHAT_MESSAGES:
+        raise ValueError("too many chat messages")
+    if sum(len(message.content) for message in messages) > MAX_TOTAL_MESSAGE_CHARS:
+        raise ValueError("chat message content exceeds the total character limit")

@@ -7,6 +7,7 @@ from vepna.auth import (
     hash_session_token,
     new_session_token,
     normalize_email,
+    organization_cookie_name,
     session_cookie_name,
     session_expiry,
     session_is_expired,
@@ -46,6 +47,7 @@ def test_production_cookie_uses_host_prefix_and_expiry_is_utc() -> None:
     settings = Settings(environment="production")
     now = datetime(2026, 1, 1, tzinfo=UTC)
     assert session_cookie_name(settings) == "__Host-vepna_session"
+    assert organization_cookie_name(settings) == "__Host-vepna_org"
     assert session_expiry(settings, now=now) == now + timedelta(hours=12)
 
 

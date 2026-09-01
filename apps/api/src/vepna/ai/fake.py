@@ -7,7 +7,15 @@ with ``[FAKE]`` so stray usage is obvious in test output.
 
 import asyncio
 
-from vepna.ai.types import ChatMessage, ChatParams, ChatResult, EngineHealth, TokenCallback, Usage
+from vepna.ai.types import (
+    ChatMessage,
+    ChatParams,
+    ChatResult,
+    EngineHealth,
+    TokenCallback,
+    Usage,
+    validate_messages,
+)
 
 
 class FakeEngine:
@@ -27,6 +35,14 @@ class FakeEngine:
         self._error = error
         self.calls: list[list[ChatMessage]] = []
 
+    @property
+    def provider_name(self) -> str:
+        return "fake"
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
     async def chat(
         self,
         messages: list[ChatMessage],
@@ -34,6 +50,7 @@ class FakeEngine:
         params: ChatParams,
         on_token: TokenCallback | None = None,
     ) -> ChatResult:
+        validate_messages(messages)
         self.calls.append(list(messages))
         if self._delay_s:
             await asyncio.sleep(self._delay_s)
@@ -55,4 +72,11 @@ class FakeEngine:
         )
 
     async def health(self) -> EngineHealth:
-        return EngineHealth(healthy=True, detail="fake")
+        return EngineHealth(
+            healthy=True,
+            detail="fake",
+            state="online",
+            provider=self.provider_name,
+            model=self.model_name,
+            model_available=True,
+        )

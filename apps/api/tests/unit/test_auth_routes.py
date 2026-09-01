@@ -8,7 +8,8 @@ from vepna.app import create_app
 from vepna.auth import SessionPrincipal, hash_password
 from vepna.auth_deps import get_current_principal
 from vepna.config import Settings
-from vepna.models import Membership, Organization, User
+from vepna.errors import AuthenticationError
+from vepna.models import AuditLog, AuthSession, Membership, Organization, User
 from vepna.routers import auth as auth_router
 
 
@@ -25,7 +26,7 @@ class _FakeSession:
         self.organization = organization
         self.user = user
         self.membership = membership
-        self.added: object | None = None
+        self.added: list[object] = []
 
     async def scalar(self, _statement: object) -> Organization:
         return self.organization
@@ -34,7 +35,7 @@ class _FakeSession:
         return _FakeResult((self.user, self.membership))
 
     def add(self, value: object) -> None:
-        self.added = value
+        self.added.append(value)
 
     async def flush(self) -> None:
         return None
@@ -133,8 +134,20 @@ def test_login_creates_opaque_cookie_and_returns_membership_role(monkeypatch) ->
         )
     assert result.status_code == 200
     assert result.json()["role"] == "STUDENT"
-    assert "vepna_session=" in result.headers["set-cookie"]
-    assert fake_session.added is not None
+    set_cookie_headers = result.headers.get_list("set-cookie")
+    session_cookie = next(value for value in set_cookie_headers if "vepna_session=" in value)
+    csrf_cookie = next(value for value in set_cookie_headers if "vepna_csrf=" in value)
+    organization_cookie = next(value for value in set_cookie_headers if "vepna_org=" in value)
+    assert "HttpOnly" in session_cookie
+    assert "HttpOnly" not in csrf_cookie
+    assert "SameSite=strict" in csrf_cookie
+    assert "HttpOnly" in organization_cookie
+    assert str(organization.id) in organization_cookie
+    created_session = next(value for value in fake_session.added if isinstance(value, AuthSession))
+    assert len(created_session.token_hash) == 32
+    assert len(created_session.csrf_token_hash) == 32
+    assert created_session.token_hash != created_session.csrf_token_hash
+    assert any(isinstance(value, AuditLog) for value in fake_session.added)
 
 
 def test_login_wrong_password_is_generic_and_does_not_set_cookie(monkeypatch) -> None:
@@ -187,3 +200,120 @@ def test_cookie_authenticated_mutation_rejects_foreign_origin() -> None:
         )
     assert result.status_code == 403
     assert result.json()["error"]["code"] == "CSRFOriginError"
+    assert result.json()["error"]["trace_id"]
+    assert result.headers["x-request-id"]
+    assert result.headers["x-content-type-options"] == "nosniff"
+
+
+def test_login_rejects_foreign_browser_origin_without_an_existing_session() -> None:
+    app = create_app(Settings(environment="test", cors_origins=["http://localhost:3000"]))
+    with TestClient(app) as client:
+        result = client.post(
+            "/auth/login",
+            headers={"Origin": "https://evil.example"},
+            json={
+                "email": "student@example.com",
+                "password": "secret",
+                "organization_slug": "school-a",
+            },
+        )
+    assert result.status_code == 403
+    assert result.json()["error"]["code"] == "CSRFOriginError"
+
+
+def test_cookie_authenticated_mutation_rejects_missing_csrf_token() -> None:
+    app = create_app(Settings(environment="test", cors_origins=["http://localhost:3000"]))
+    with TestClient(app) as client:
+        client.cookies.set("vepna_session", "opaque-session")
+        result = client.post("/auth/logout", headers={"Origin": "http://localhost:3000"})
+    assert result.status_code == 403
+    assert result.json()["error"]["code"] == "CSRFTokenError"
+
+
+def test_cookie_authenticated_mutation_rejects_forged_csrf_token() -> None:
+    app = create_app(Settings(environment="test", cors_origins=["http://localhost:3000"]))
+    with TestClient(app) as client:
+        client.cookies.set("vepna_session", "opaque-session")
+        client.cookies.set("vepna_csrf", "a" * 43)
+        result = client.post(
+            "/auth/logout",
+            headers={"Origin": "http://localhost:3000", "X-CSRF-Token": "b" * 43},
+        )
+    assert result.status_code == 403
+    assert result.json()["error"]["code"] == "CSRFTokenError"
+
+
+def test_valid_csrf_token_reaches_authentication_boundary() -> None:
+    app = create_app(Settings(environment="test", cors_origins=["http://localhost:3000"]))
+
+    def reject_invalid_session() -> None:
+        raise AuthenticationError()
+
+    app.dependency_overrides[get_current_principal] = reject_invalid_session
+    token = "a" * 43
+    with TestClient(app) as client:
+        client.cookies.set("vepna_session", "opaque-session")
+        client.cookies.set("vepna_csrf", token)
+        result = client.post(
+            "/auth/logout",
+            headers={"Origin": "http://localhost:3000", "X-CSRF-Token": token},
+        )
+    # The fake session is invalid, but CSRF validation has allowed the request
+    # through to the normal authentication dependency.
+    assert result.status_code == 401
+
+
+def test_user_cannot_revoke_a_guessed_or_foreign_session_id(monkeypatch) -> None:
+    app = create_app(Settings(environment="test"))
+    principal = SessionPrincipal(
+        uuid4(), uuid4(), uuid4(), "STUDENT", datetime.now(UTC) + timedelta(hours=1)
+    )
+    app.dependency_overrides[get_current_principal] = lambda: principal
+
+    class MissingSession:
+        async def scalar(self, _statement: object) -> None:
+            return None
+
+    @asynccontextmanager
+    async def fake_db_session(_organization_id=None):
+        yield MissingSession()
+
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with TestClient(app) as client:
+        result = client.delete(f"/auth/sessions/{uuid4()}")
+    assert result.status_code == 404
+
+
+def test_user_can_revoke_only_their_own_current_session(monkeypatch) -> None:
+    app = create_app(Settings(environment="test"))
+    principal = SessionPrincipal(
+        uuid4(), uuid4(), uuid4(), "STUDENT", datetime.now(UTC) + timedelta(hours=1)
+    )
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    target = AuthSession(
+        id=principal.session_id,
+        organization_id=principal.organization_id,
+        user_id=principal.user_id,
+        token_hash=b"a" * 32,
+        csrf_token_hash=b"b" * 32,
+        expires_at=principal.expires_at,
+    )
+    added: list[object] = []
+
+    class OwnSession:
+        async def scalar(self, _statement: object) -> AuthSession:
+            return target
+
+        def add(self, value: object) -> None:
+            added.append(value)
+
+    @asynccontextmanager
+    async def fake_db_session(_organization_id=None):
+        yield OwnSession()
+
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with TestClient(app) as client:
+        result = client.delete(f"/auth/sessions/{principal.session_id}")
+    assert result.status_code == 204
+    assert target.revoked_at is not None
+    assert any(isinstance(value, AuditLog) for value in added)

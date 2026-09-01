@@ -1,5 +1,6 @@
 """Course and lesson endpoints for the first learning workflow."""
 
+import json
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -8,9 +9,10 @@ from sqlalchemy import select
 
 from vepna.auth_deps import CurrentPrincipal
 from vepna.db import db_session
-from vepna.domain_access import load_course
+from vepna.domain_access import course_access_predicate, load_course
 from vepna.errors import ConflictError, NotFoundError
 from vepna.models import AuditLog, Course, Lesson
+from vepna.pagination import PaginationParams
 from vepna.policy import require_role
 
 router = APIRouter(prefix="/courses", tags=["courses"])
@@ -58,6 +60,19 @@ class CreateLessonRequest(BaseModel):
     def normalize_summary(cls, value: str) -> str:
         return value.strip()
 
+    @field_validator("content")
+    @classmethod
+    def bound_content(cls, value: dict[str, object]) -> dict[str, object]:
+        if len(value) > 100:
+            raise ValueError("content contains too many top-level fields")
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        except (TypeError, ValueError) as exc:
+            raise ValueError("content must be JSON serializable") from exc
+        if len(encoded) > 65_536:
+            raise ValueError("content exceeds the 65536 byte limit")
+        return value
+
 
 class CourseResponse(BaseModel):
     id: UUID
@@ -77,7 +92,9 @@ class LessonResponse(BaseModel):
 
 
 @router.get("", response_model=list[CourseResponse])
-async def list_courses(principal: CurrentPrincipal) -> list[CourseResponse]:
+async def list_courses(
+    principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[CourseResponse]:
     require_role(principal, {"STUDENT", "TEACHER", "SCHOOL_ADMIN"})
     async with db_session(principal.organization_id) as session:
         courses = (
@@ -86,8 +103,11 @@ async def list_courses(principal: CurrentPrincipal) -> list[CourseResponse]:
                 .where(
                     Course.organization_id == principal.organization_id,
                     Course.status != "ARCHIVED",
+                    course_access_predicate(principal),
                 )
                 .order_by(Course.title, Course.id)
+                .limit(pagination.limit)
+                .offset(pagination.offset)
             )
         ).all()
     return [
@@ -149,7 +169,9 @@ async def get_course(course_id: UUID, principal: CurrentPrincipal) -> CourseResp
 
 
 @router.get("/{course_id}/lessons", response_model=list[LessonResponse])
-async def list_lessons(course_id: UUID, principal: CurrentPrincipal) -> list[LessonResponse]:
+async def list_lessons(
+    course_id: UUID, principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[LessonResponse]:
     async with db_session(principal.organization_id) as session:
         course = await load_course(session, principal, course_id)
         if course is None:
@@ -162,6 +184,8 @@ async def list_lessons(course_id: UUID, principal: CurrentPrincipal) -> list[Les
                     Lesson.course_id == course_id,
                 )
                 .order_by(Lesson.position, Lesson.id)
+                .limit(pagination.limit)
+                .offset(pagination.offset)
             )
         ).all()
     return [
@@ -184,7 +208,7 @@ async def create_lesson(
 ) -> LessonResponse:
     require_role(principal, {"TEACHER", "SCHOOL_ADMIN"})
     async with db_session(principal.organization_id) as session:
-        course = await load_course(session, principal, course_id)
+        course = await load_course(session, principal, course_id, require_edit=True)
         if course is None:
             raise NotFoundError()
         duplicate = await session.scalar(

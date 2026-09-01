@@ -5,10 +5,11 @@ ever hard-coded. See .env.example for the full reference.
 """
 
 from functools import lru_cache
+from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, PostgresDsn, SecretStr, field_validator
+from pydantic import Field, PostgresDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,23 +36,38 @@ class Settings(BaseSettings):
     # --- Authentication ------------------------------------------------------
     session_ttl_hours: int = Field(default=12, ge=1, le=168)
     session_idle_timeout_minutes: int = Field(default=720, ge=5, le=1440)
+    session_touch_interval_seconds: int = Field(default=300, ge=30, le=3600)
     login_ip_limit_per_hour: int = Field(default=20, ge=1, le=1000)
     login_account_limit_per_hour: int = Field(default=10, ge=1, le=1000)
+    sensitive_action_ip_limit_per_hour: int = Field(default=30, ge=1, le=1000)
+    sensitive_action_account_limit_per_hour: int = Field(default=10, ge=1, le=1000)
+    member_activation_ttl_hours: int = Field(default=48, ge=1, le=168)
+    platform_elevation_minutes: int = Field(default=10, ge=5, le=30)
 
     # --- Redis ---------------------------------------------------------------
     redis_url: str = "redis://localhost:6379/0"
+    metrics_token: SecretStr | None = None
 
     # --- AI / inference (provider-agnostic; see vepna/ai/factory.py) ----------
     # fake | openrouter | ollama — never hard-code a provider in business logic.
+    ai_enabled: bool = False
     ai_provider: str = "fake"
-    ai_model: str = Field(default="stealth/ox-alpha", min_length=1, max_length=200)
+    ai_model: str = Field(default="qwen2.5-coder:7b", min_length=1, max_length=200)
     ai_base_url: str | None = None  # overrides the provider default base URL
     ai_request_timeout_s: float = Field(default=60.0, gt=0, le=300)
+    ai_max_response_tokens: int = Field(default=700, ge=64, le=4096)
+    ai_max_response_chars: int = Field(default=12_000, ge=512, le=64_000)
     ai_max_attempts: int = Field(default=3, ge=1, le=10)  # total attempts per request
     ai_backoff_base_s: float = Field(default=0.5, ge=0, le=60)
     ai_backoff_max_s: float = Field(default=8.0, ge=0, le=300)
     ai_breaker_failure_threshold: int = Field(default=5, ge=1, le=100)
     ai_breaker_open_s: float = Field(default=30.0, ge=0, le=3600)
+    ai_user_limit_per_hour: int = Field(default=30, ge=1, le=10_000)
+    ai_org_limit_per_day: int = Field(default=500, ge=1, le=1_000_000)
+    ai_org_concurrent_limit: int = Field(default=5, ge=1, le=100)
+    # An explicit operator acknowledgement is required before production uses
+    # unencrypted HTTP to a different private-network host.
+    ai_allow_insecure_private_network: bool = False
     openrouter_api_key: SecretStr | None = None  # env only — never logged
 
     @field_validator("cors_origins")
@@ -102,6 +118,22 @@ class Settings(BaseSettings):
             raise ValueError("ai_base_url must be an absolute HTTP(S) URL")
         return value.rstrip("/")
 
+    @field_validator("redis_url")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+            raise ValueError("redis_url must use the redis or rediss scheme")
+        if parsed.fragment:
+            raise ValueError("redis_url must not contain a fragment")
+        return value
+
+    @model_validator(mode="after")
+    def validate_session_windows(self) -> "Settings":
+        if self.session_touch_interval_seconds >= self.session_idle_timeout_minutes * 60:
+            raise ValueError("session touch interval must be shorter than the idle timeout")
+        return self
+
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
@@ -123,3 +155,60 @@ def validate_database_url(url: str) -> None:
     except Exception as exc:
         # Never include the URL: it may contain a password or other secret.
         raise ValueError("database_url is malformed") from exc
+
+
+def validate_runtime_settings(settings: Settings) -> None:
+    """Reject insecure production defaults while keeping local development usable."""
+    if not settings.is_production:
+        return
+
+    parsed_database = urlsplit(settings.database_url)
+    if not parsed_database.password or parsed_database.password in {
+        "vepna_app",
+        "password",
+        "replace-with-a-local-api-password",
+    }:
+        raise ValueError("production database credentials must be explicitly configured")
+    if not settings.cors_origins or any(
+        urlsplit(origin).scheme != "https" for origin in settings.cors_origins
+    ):
+        raise ValueError("production CORS origins must be non-empty HTTPS origins")
+    if settings.ai_enabled and settings.ai_provider == "fake":
+        raise ValueError("the fake AI provider is not allowed in production")
+    if settings.metrics_token is not None and len(settings.metrics_token.get_secret_value()) < 32:
+        raise ValueError("the production metrics token must contain at least 32 characters")
+    if (
+        settings.ai_provider == "openrouter"
+        and settings.ai_base_url
+        and urlsplit(settings.ai_base_url).scheme != "https"
+    ):
+        raise ValueError("OpenRouter overrides must use HTTPS in production")
+    if settings.ai_enabled and settings.ai_provider == "ollama" and settings.ai_base_url:
+        parsed_ai = urlsplit(settings.ai_base_url)
+        hostname = parsed_ai.hostname or ""
+        local_names = {"localhost", "ollama", "ai-server"}
+        is_local_or_private = hostname in local_names
+        try:
+            address = ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None:
+            # Link-local ranges include cloud metadata endpoints and are never
+            # valid provider destinations. Loopback/private addresses are safe
+            # only when the operator explicitly accepts private HTTP.
+            if address.is_link_local or address.is_unspecified or address.is_multicast:
+                raise ValueError("Ollama endpoint address is not allowed")
+            is_local_or_private = address.is_loopback or address.is_private
+        if parsed_ai.scheme == "http" and not is_local_or_private:
+            raise ValueError("unencrypted Ollama endpoints must use a private address")
+        if (
+            parsed_ai.scheme == "http"
+            and hostname not in local_names
+            and address is not None
+            and not address.is_loopback
+            and not settings.ai_allow_insecure_private_network
+        ):
+            raise ValueError(
+                "private-network HTTP for Ollama requires "
+                "VEPNA_AI_ALLOW_INSECURE_PRIVATE_NETWORK=true"
+            )
