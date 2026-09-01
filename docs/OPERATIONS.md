@@ -26,7 +26,7 @@ smoke suite → manual approval → deploy prod (migrations run first, backward-
 
 | Pipeline | Stages | Gate |
 |---|---|---|
-| ci.yml | ruff+mypy · pytest · live PostgreSQL/Redis RLS check · web: eslint+tsc+vitest+production dependency audit · build images · Trivy scan · gitleaks | all must pass; browser E2E remains a pre-release gate |
+| ci.yml | ruff+mypy · pytest · live PostgreSQL/Redis/RLS checks · web: eslint+tsc+vitest+build · real Compose Playwright workflow · dependency audits · image Trivy scan · gitleaks | all must pass for the relevant event |
 | e2e.yml | Playwright against compose stack with FakeEngine + axe accessibility checks | nightly + pre-release |
 | security.yml | ZAP baseline vs staging · Schemathesis fuzz of OpenAPI · dependency audit | nightly; findings → issues |
 | deploy.yml | push GHCR · ssh deploy staging/prod (`compose pull && up -d`) · healthcheck gate · smoke tests · rollback on failure | manual approval per env |
@@ -40,7 +40,7 @@ rollback = previous image tags (DB stays compatible by design).
 | Layer | Tooling | Scope | Target |
 |---|---|---|---|
 | Unit | pytest, Vitest | domain logic, policies, hint-ladder state machine, filters, quota math, chunker | ≥80% on domain modules |
-| Integration | pytest + testcontainers | API routes against real Postgres (RLS ON) + Redis; ARQ jobs; upload pipeline with fake ClamAV | every route ≥1 happy + ≥1 denied path |
+| Integration | pytest + Compose services | API routes against real Postgres (RLS ON) + Redis; the current vertical slice covers its happy and adversarial paths; future jobs/uploads add their own service fakes | every protected route ≥1 happy + ≥1 denied path |
 | Authz matrix | generated from SECURITY §5.2 table | every role × endpoint × tenant combination | 100% of matrix cells |
 | E2E | Playwright | login→lesson→exercise→hint→submit; teacher assignment flow; admin analytics; AI chat (FakeEngine) | critical journeys |
 | Contract | engine contract tests | OllamaEngine vs FakeEngine parity on envelope semantics | prevents backend drift |
@@ -64,7 +64,8 @@ growth, graceful 429s under saturation (not timeouts).
 2. kill gpu-worker mid-stream → SSE ends gracefully, job reclaimed by second worker or marked failed.
 3. stop Ollama → breaker opens, degradation banner, non-AI unaffected.
 4. restart Postgres → requests fail fast with 503 during outage, recover cleanly; sessions survive.
-5. flush Redis → logins still work (DB session fallback), queues rebuilt, counters rehydrated.
+5. flush Redis → production login fails closed with 503 until Redis recovers;
+   local single-process development uses a bounded, non-distributed fallback.
 6. fill data disk to 95% in staging → alerts fire, uploads fail safe, DB survives.
 7. network latency injection (toxiproxy 500 ms) → timeouts + retries behave, no cascading failure.
 8. malicious request replay (IDOR sweep, oversized bodies, bad tokens) → security_events recorded.

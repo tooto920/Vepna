@@ -119,6 +119,10 @@ via trigger or by never creating org-less users without PLATFORM_ADMIN role row.
 
 Index: `(user_id) WHERE revoked_at IS NULL`; cleanup job deletes expired.
 
+The current browser session also carries an HttpOnly organization selector.
+It establishes the RLS context for the initial session lookup, but it is not a
+trusted claim: the opaque token and organization must match the same row.
+
 **mfa_factors**
 | column | type | notes |
 |---|---|---|
@@ -188,6 +192,22 @@ points numeric(6,2) NN default 1`. Composite UQ `(assignment_id, exercise_id)`.
 | submitted_at | timestamptz NN | |
 
 UQ `(assignment_item_id, student_id, attempt_no)`; index `(student_id, submitted_at DESC)`.
+
+**notifications** — private in-app delivery records for the implemented learning
+workflow: `id, organization_id, recipient_membership_id, type, title, body,
+related_entity_type, related_entity_id, dedupe_key, created_at, read_at`.
+The unique key `(organization_id, recipient_membership_id, dedupe_key)` makes
+domain-event retries idempotent. RLS requires both `app.org_id` and the
+server-derived `app.membership_id` for reads and updates; the API exposes no
+client-controlled notification creation endpoint.
+
+**member_activation_tokens** — organization-bound, one-time activation state:
+`id, organization_id, user_id, token_hash, expires_at, used_at,
+created_by_user_id, created_at`. Only the SHA-256 token digest is stored. The
+table is tenant-owned, has forced RLS and uses composite membership foreign keys
+for both the recipient and issuing actor. Migration `0007_admin_member_lifecycle`
+also adds `activated_at` / `deactivated_at` to memberships and indexes the common
+organization/role/active member-list predicate.
 
 **submission_runs** — `id, submission_id FK NN, organization_id NN, runner_image text NN,
 exit_code int, duration_ms int, timed_out bool, results jsonb NN (per-test),
@@ -360,7 +380,8 @@ REVOKE UPDATE, DELETE ON audit_logs, security_events, progress_events, ai_usage 
 
 Application contract:
 1. Every request opens a transaction and first executes
-   `SET LOCAL app.org_id = '<uuid>'` (and `app.user_id` for user-scoped policies).
+   `SET LOCAL app.org_id = '<uuid>'` (and `app.membership_id` for private
+   membership-scoped policies such as notifications).
 2. Platform-admin cross-org operations run in an explicitly flagged transaction
    that sets `app.org_id` to the *target* org and writes an audit record — there
    is no "see everything" mode.

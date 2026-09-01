@@ -8,8 +8,8 @@
 COMPOSE_FILE := infra/compose/dev.yml
 COMPOSE      := docker compose --env-file .env -f $(COMPOSE_FILE)
 
-.PHONY: help dev down logs ps migrate seed test-api-unit test-api-integration \
-        lint-api fmt-api typecheck-api lint-web test-web build-web ci-local clean
+.PHONY: help dev down logs ps compose-check migrate seed test-api-unit test-api-integration \
+        lint-api fmt-api typecheck-api lint-web typecheck-web test-web build-web e2e ci-local clean
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sed 's/:.*?## /  ->  /'
@@ -27,6 +27,9 @@ logs: ## Tail logs from all services
 
 ps: ## List running services
 	$(COMPOSE) ps
+
+compose-check: ## Validate the resolved local Compose configuration
+	$(COMPOSE) config --quiet
 
 migrate: ## Run database migrations inside the stack
 	$(COMPOSE) run --rm migrate
@@ -54,14 +57,20 @@ typecheck-api: ## mypy strict on API source
 lint-web: ## ESLint for web
 	cd apps/web && npm run lint
 
+typecheck-web: ## TypeScript validation for web and Playwright specs
+	cd apps/web && npm run typecheck
+
 test-web: ## Vitest unit tests for web
 	cd apps/web && npm test
 
 build-web: ## Production build of web
 	cd apps/web && npm run build
 
-ci-local: ## Run everything CI runs (api quality+tests, web checks)
-	$(MAKE) lint-api typecheck-api test-api-unit test-api-integration lint-web test-web
+e2e: ## Run the real browser workflow against the already running seeded stack
+	cd apps/web && VEPNA_E2E_DEMO_PASSWORD="$(VEPNA_DEV_SEED_PASSWORD)" npm run test:e2e
+
+ci-local: ## Run service-independent quality gates
+	$(MAKE) lint-api typecheck-api test-api-unit lint-web typecheck-web test-web build-web
 
 clean: ## Remove local caches and virtualenvs
 	rm -rf apps/api/.venv apps/api/.pytest_cache apps/api/.mypy_cache apps/api/.ruff_cache

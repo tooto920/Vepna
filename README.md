@@ -4,12 +4,13 @@ Vepna is a Czech-first, multi-tenant educational SaaS platform for teaching
 programming in schools: AI tutor, interactive lessons, exercises, teacher
 materials with RAG, progress/analytics, competitions, licensing.
 
-**Status:** Phase 1 vertical slice. The repository contains API
+**Status:** Local beta vertical slice. The repository contains API
 infrastructure/AI adapters, identity and organization models, server-side
 sessions, tenant policy boundaries, the school → class → student → lesson →
-task → submission workflow, a real API-backed learning view, and a development
-Compose stack for PostgreSQL/Redis/API/Web. Background workers, grading and
-production deployment hardening remain roadmap work.
+task publication → submission → teacher review workflow, role-specific real
+API screens, deterministic fictional Czech seed data, Playwright coverage,
+and a development Compose stack for PostgreSQL/Redis/API/Web. Background
+workers, automated grading and production deployment remain roadmap work.
 
 ## Reading Order
 
@@ -38,15 +39,19 @@ The web app can be checked from `apps/web` with `npm ci`, `npm run lint`,
 `npm run typecheck`, `npm test`, and `npm run build`. API checks require Python
 3.12 plus the development extras from `apps/api/pyproject.toml`.
 
-The migrations are run from `apps/api` with
+The migrations currently end at `0008_platform_control` and are run from `apps/api` with
 `MIGRATE_DATABASE_URL=postgresql+psycopg://... alembic upgrade head`; the
 runtime API must use a separate `VEPNA_DATABASE_URL` role with RLS enabled.
 
-For a complete local stack, copy `.env.example` to `.env` and run
-`docker compose --env-file .env -f infra/compose/dev.yml up --build`. In a second terminal,
-set `VEPNA_DEV_SEED_PASSWORD` (12+ characters) and run the one-shot seed
-command documented in [`infra/README.md`](infra/README.md). The seed is
-development-only and never supplies production credentials.
+For the complete reproducible localhost workflow, including exact PowerShell
+commands, seed identities, health checks and Playwright, follow
+[`docs/LOCAL-DEVELOPMENT.md`](docs/LOCAL-DEVELOPMENT.md). The seed is
+development-only, requires an explicitly chosen password and never supplies
+production credentials.
+
+School member provisioning, lifecycle, class assignment and account/session
+management are documented in
+[`docs/ADMIN-MEMBER-LIFECYCLE.md`](docs/ADMIN-MEMBER-LIFECYCLE.md).
 
 ## Decision Records
 
