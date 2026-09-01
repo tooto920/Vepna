@@ -28,7 +28,7 @@ export function MobileNav() {
   const menuId = "mobile-menu";
 
   return (
-    <div className="md:hidden">
+    <div className="lg:hidden">
       <button
         ref={triggerRef}
         type="button"
@@ -68,7 +68,7 @@ export function MobileNav() {
       {open ? (
         <div
           id={menuId}
-          className="absolute inset-x-0 top-full border-b border-line bg-surface shadow-md md:hidden"
+          className="absolute inset-x-0 top-full border-b border-line bg-surface shadow-md lg:hidden"
         >
           <nav aria-label="Mobilní navigace">
             <ul className="container-page flex flex-col py-2">

@@ -10,7 +10,7 @@ export function LoginForm() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [organizationSlug, setOrganizationSlug] = useState("school-a");
+  const [organizationSlug, setOrganizationSlug] = useState("vepna-demo");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -46,6 +46,7 @@ export function LoginForm() {
         value={email}
         onChange={(event) => setEmail(event.target.value)}
         required
+        maxLength={320}
       />
       <TextField
         label="Heslo"
@@ -54,13 +55,15 @@ export function LoginForm() {
         value={password}
         onChange={(event) => setPassword(event.target.value)}
         required
+        maxLength={1024}
       />
       <TextField
         label="Identifikátor školy"
-        hint="Například school-a"
+        hint="Pro lokální demo použijte vepna-demo"
         value={organizationSlug}
         onChange={(event) => setOrganizationSlug(event.target.value)}
         required
+        maxLength={80}
         pattern="[a-z0-9][a-z0-9-]*"
       />
       {error ? (

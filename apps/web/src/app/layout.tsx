@@ -3,7 +3,10 @@ import { SiteFooter } from "@/components/shell/site-footer";
 import { SiteHeader } from "@/components/shell/site-header";
 import "./globals.css";
 
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(siteUrl),
   title: {
     default: "Vepna — vzdělávací platforma pro výuku programování",
     template: "%s · Vepna",
@@ -11,6 +14,30 @@ export const metadata: Metadata = {
   description:
     "Vepna je profesionální platforma pro výuku programování na českých školách: lekce a úlohy, AI tutor s nápovědami, materiály pro učitele a analýzy pro vedení školy.",
   applicationName: "Vepna",
+  manifest: "/manifest.webmanifest",
+  openGraph: {
+    type: "website",
+    locale: "cs_CZ",
+    siteName: "Vepna",
+    title: "Vepna — AI platforma pro moderní vzdělávání",
+    description:
+      "Soukromá AI a interaktivní výuka programování pro české školy.",
+    images: [
+      {
+        url: "/opengraph-image.png",
+        width: 1200,
+        height: 630,
+        alt: "Vepna — AI platforma pro moderní vzdělávání",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Vepna — AI platforma pro moderní vzdělávání",
+    description:
+      "Soukromá AI a interaktivní výuka programování pro české školy.",
+    images: ["/twitter-image.png"],
+  },
 };
 
 export default function RootLayout({
