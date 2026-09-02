@@ -1,16 +1,29 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { Button, Card, TextField, buttonStyles } from "@/components/ui";
 import { ApiClientError, apiClient } from "@/lib/api-client";
 
 export function ActivationForm({ organizationSlug, token }: { organizationSlug: string; token: string }) {
+  const [credentials, setCredentials] = useState({ organizationSlug, token });
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const fragmentOrg = fragment.get("org") ?? "";
+    const fragmentToken = fragment.get("token") ?? "";
+    if (fragmentOrg && fragmentToken) {
+      setCredentials({ organizationSlug: fragmentOrg, token: fragmentToken });
+    }
+    if (window.location.hash || window.location.search) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -21,7 +34,11 @@ export function ActivationForm({ organizationSlug, token }: { organizationSlug: 
     setBusy(true);
     setError("");
     try {
-      await apiClient.activateMember({ organization_slug: organizationSlug, token, password });
+      await apiClient.activateMember({
+        organization_slug: credentials.organizationSlug,
+        token: credentials.token,
+        password,
+      });
       setDone(true);
     } catch (requestError) {
       setError(requestError instanceof ApiClientError ? requestError.message : "Aktivaci se nepodařilo dokončit.");
@@ -30,7 +47,7 @@ export function ActivationForm({ organizationSlug, token }: { organizationSlug: 
     }
   }
 
-  if (!organizationSlug || !token) {
+  if (!credentials.organizationSlug || !credentials.token) {
     return <Card><h1 className="text-h2 font-semibold">Aktivační odkaz není úplný</h1><p className="mt-3 text-body text-ink-600">Požádejte správce školy o nový jednorázový odkaz.</p></Card>;
   }
   if (done) {

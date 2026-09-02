@@ -29,7 +29,9 @@ const PAGE_SIZE = 30;
 const ROLE_LABELS = { STUDENT: "Student", TEACHER: "Učitel", SCHOOL_ADMIN: "Správce" } as const;
 const STATUS_LABELS: Record<ApiMemberStatus, string> = {
   ACTIVE: "Aktivní",
-  PROVISIONED: "Čeká na aktivaci",
+  PROVISIONED: "Pozvánka připravena",
+  INVITATION_SENT: "Pozvánka odeslána",
+  INVITATION_EXPIRED: "Pozvánka vypršela",
   DEACTIVATED: "Deaktivovaný",
 };
 
@@ -132,7 +134,7 @@ export function MemberManagement() {
         role: newRole,
       });
       setActivation(result.activation_token ? result : null);
-      setAnnouncement(`Člen ${result.member.display_name} byl bezpečně založen.`);
+      setAnnouncement(`Člen ${result.member.display_name} byl založen a pozvánka předána e-mailové službě.`);
       setEmail("");
       setDisplayName("");
       await loadMembers();
@@ -214,7 +216,7 @@ export function MemberManagement() {
   }
 
   const activationUrl = activation?.activation_token && organization
-    ? `${typeof window === "undefined" ? "" : window.location.origin}/activate?org=${encodeURIComponent(organization.slug)}&token=${encodeURIComponent(activation.activation_token)}`
+    ? `${typeof window === "undefined" ? "" : window.location.origin}/activate#org=${encodeURIComponent(organization.slug)}&token=${encodeURIComponent(activation.activation_token)}`
     : null;
 
   return (
@@ -233,7 +235,7 @@ export function MemberManagement() {
       {activationUrl ? (
         <Card className="mb-6 border-warning bg-warning-bg">
           <h2 className="text-h3 font-semibold">Jednorázový aktivační odkaz</h2>
-          <p className="mt-2 text-body-sm text-warning-text">Zobrazí se pouze nyní. Předejte jej členovi bezpečným kanálem; e-mailové pozvánky zatím nejsou produkčně připravené.</p>
+          <p className="mt-2 text-body-sm text-warning-text">Vývojový náhled je povolen konfigurací serveru. V produkci se raw token nikdy do této obrazovky neposílá.</p>
           <p className="mt-4 break-all rounded-sm bg-surface px-3 py-2 font-mono text-caption" data-testid="activation-url">{activationUrl}</p>
           <Button type="button" variant="secondary" className="mt-3" onClick={() => setActivation(null)}>Skrýt odkaz</Button>
         </Card>
@@ -242,7 +244,7 @@ export function MemberManagement() {
       <div className="grid gap-6 xl:grid-cols-[minmax(18rem,0.65fr)_minmax(0,1.35fr)]">
         <Card>
           <h2 className="text-h3 font-semibold">Založit člena</h2>
-          <p className="mt-2 text-body-sm text-ink-600">Nový účet obdrží krátkodobý jednorázový aktivační odkaz. Správce nikdy nevidí heslo.</p>
+          <p className="mt-2 text-body-sm text-ink-600">Nový účet obdrží e-mailem krátkodobý jednorázový aktivační odkaz. Správce nikdy nevidí heslo ani produkční token.</p>
           <form className="mt-5 space-y-4" onSubmit={(event) => void provision(event)}>
             <TextField label="Jméno a příjmení" value={displayName} required maxLength={160} onChange={(event) => setDisplayName(event.target.value)} />
             <TextField label="E-mail" type="email" value={email} required maxLength={320} onChange={(event) => setEmail(event.target.value)} />
@@ -262,7 +264,7 @@ export function MemberManagement() {
           <div className="mt-4 grid gap-3 md:grid-cols-3">
             <TextField label="Jméno nebo e-mail" value={search} maxLength={100} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} />
             <div><Label htmlFor="member-role">Role</Label><select id="member-role" className="mt-1 h-11 w-full rounded-sm border border-line-strong bg-surface px-3" value={role} onChange={(event) => { setRole(event.target.value); setOffset(0); }}><option value="">Všechny role</option><option value="STUDENT">Studenti</option><option value="TEACHER">Učitelé</option><option value="SCHOOL_ADMIN">Správci</option></select></div>
-            <div><Label htmlFor="member-status">Stav</Label><select id="member-status" className="mt-1 h-11 w-full rounded-sm border border-line-strong bg-surface px-3" value={status} onChange={(event) => { setStatus(event.target.value); setOffset(0); }}><option value="">Všechny stavy</option><option value="ACTIVE">Aktivní</option><option value="PROVISIONED">Čeká na aktivaci</option><option value="DEACTIVATED">Deaktivovaní</option></select></div>
+            <div><Label htmlFor="member-status">Stav</Label><select id="member-status" className="mt-1 h-11 w-full rounded-sm border border-line-strong bg-surface px-3" value={status} onChange={(event) => { setStatus(event.target.value); setOffset(0); }}><option value="">Všechny stavy</option><option value="ACTIVE">Aktivní</option><option value="PROVISIONED">Pozvánka připravena</option><option value="INVITATION_SENT">Pozvánka odeslána</option><option value="INVITATION_EXPIRED">Pozvánka vypršela</option><option value="DEACTIVATED">Deaktivovaní</option></select></div>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
             <span className="text-body-sm text-ink-600">Vybráno: {selected.size}</span>
@@ -290,7 +292,7 @@ export function MemberManagement() {
                     <td className="p-3"><div className="flex flex-wrap gap-2"><Badge>{ROLE_LABELS[member.role as keyof typeof ROLE_LABELS] ?? member.role}</Badge><Badge tone={member.status === "ACTIVE" ? "success" : member.status === "DEACTIVATED" ? "danger" : "warning"}>{STATUS_LABELS[member.status]}</Badge></div>{manageable ? <select aria-label={`Role člena ${member.display_name}`} className="mt-3 h-11 rounded-sm border border-line-strong bg-surface px-2" value={member.role} disabled={busy} onChange={(event) => { const nextRole = event.target.value as "STUDENT" | "TEACHER"; setConfirmation({ title: "Změnit roli?", description: "Změna role zruší aktivní sessions a odebere dosavadní třídní vazby.", label: "Změnit roli", danger: true, run: () => mutate(() => apiClient.changeMemberRole(member.user_id, nextRole).then(() => undefined), "Role byla změněna.") }); }}><option value="STUDENT">Student</option><option value="TEACHER">Učitel</option></select> : null}</td>
                     <td className="p-3"><ul className="space-y-2">{member.classes.map((schoolClass) => <li key={`${schoolClass.assignment_type}-${schoolClass.id}`} className="flex items-center gap-2"><span>{schoolClass.name}</span><button type="button" className="text-caption font-medium text-danger-text underline" onClick={() => void mutate(() => (schoolClass.assignment_type === "STUDENT" ? apiClient.removeClassStudent(schoolClass.id, member.user_id) : apiClient.removeClassTeacher(schoolClass.id, member.user_id)), "Přiřazení ke třídě bylo odebráno.")}>Odebrat</button></li>)}</ul>{manageable && member.status === "ACTIVE" ? <div className="mt-3 flex gap-2"><select aria-label={`Třída pro ${member.display_name}`} className="h-11 min-w-36 rounded-sm border border-line-strong bg-surface px-2" value={classSelections[member.user_id] ?? ""} onChange={(event) => setClassSelections((current) => ({ ...current, [member.user_id]: event.target.value }))}><option value="">Vyberte třídu</option>{classes.filter((item) => !assignedIds.has(item.id)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><Button type="button" size="sm" variant="secondary" disabled={!classSelections[member.user_id]} onClick={() => void assignClass(member)}>Přiřadit</Button></div> : null}</td>
                     <td className="p-3"><p>{member.active_session_count} aktivních</p>{manageable && member.active_session_count > 0 ? <Button type="button" size="sm" variant="ghost" className="mt-2" onClick={() => setConfirmation({ title: "Odvolat sessions?", description: "Všechna aktivní přihlášení tohoto člena v aktuální škole přestanou okamžitě platit.", label: "Odvolat sessions", danger: true, run: () => mutate(() => apiClient.revokeMemberSessions(member.user_id).then(() => undefined), "Sessions byly odvolány.") })}>Odvolat</Button> : null}</td>
-                    <td className="p-3"><div className="flex flex-col items-start gap-2">{manageable ? <Button type="button" size="sm" variant={member.status === "DEACTIVATED" ? "secondary" : "danger"} onClick={() => confirmLifecycle(member)}>{member.status === "DEACTIVATED" ? "Reaktivovat" : "Deaktivovat"}</Button> : <span className="text-caption text-ink-500">Správce je chráněn</span>}{member.status === "PROVISIONED" ? <Button type="button" size="sm" variant="ghost" onClick={() => void mutate(async () => { const result = await apiClient.reissueMemberActivation(member.user_id); setActivation(result); }, "Aktivační odkaz byl obnoven.")}>Nový aktivační odkaz</Button> : null}</div></td>
+                    <td className="p-3"><div className="flex flex-col items-start gap-2">{manageable ? <Button type="button" size="sm" variant={member.status === "DEACTIVATED" ? "secondary" : "danger"} onClick={() => confirmLifecycle(member)}>{member.status === "DEACTIVATED" ? "Reaktivovat" : "Deaktivovat"}</Button> : <span className="text-caption text-ink-500">Správce je chráněn</span>}{manageable && member.status !== "ACTIVE" && member.status !== "DEACTIVATED" ? <><Button type="button" size="sm" variant="ghost" onClick={() => void mutate(async () => { const result = await apiClient.reissueMemberActivation(member.user_id); setActivation(result.activation_token ? result : null); }, "Pozvánka byla znovu odeslána a starší odkaz odvolán.")}>Znovu poslat pozvánku</Button><Button type="button" size="sm" variant="ghost" onClick={() => setConfirmation({ title: "Odvolat pozvánku?", description: "Aktuální aktivační odkaz přestane okamžitě platit.", label: "Odvolat pozvánku", danger: true, run: () => mutate(() => apiClient.revokeMemberActivation(member.user_id), "Pozvánka byla odvolána.") })}>Odvolat pozvánku</Button></> : null}</div></td>
                   </tr>;
                 })}
               </tbody>

@@ -73,7 +73,7 @@ describe("MemberManagement", () => {
     await userEvent.type(screen.getByLabelText("Jméno a příjmení"), "Anna Nová");
     await userEvent.type(screen.getByLabelText("E-mail"), "anna@example.test");
     await userEvent.click(screen.getByRole("button", { name: "Bezpečně založit účet" }));
-    expect(await screen.findByTestId("activation-url")).toHaveTextContent("/activate?org=demo&token=");
+    expect(await screen.findByTestId("activation-url")).toHaveTextContent("/activate#org=demo&token=");
     expect(screen.queryByText(/heslo:/i)).not.toBeInTheDocument();
   });
 

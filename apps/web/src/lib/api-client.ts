@@ -40,7 +40,12 @@ export interface ApiOrganizationMember {
   role: ApiRole;
 }
 
-export type ApiMemberStatus = "PROVISIONED" | "ACTIVE" | "DEACTIVATED";
+export type ApiMemberStatus =
+  | "PROVISIONED"
+  | "INVITATION_SENT"
+  | "INVITATION_EXPIRED"
+  | "ACTIVE"
+  | "DEACTIVATED";
 
 export interface ApiMemberClass {
   id: string;
@@ -59,6 +64,8 @@ export interface ApiAdminMember {
   deactivated_at: string | null;
   active_session_count: number;
   classes: ApiMemberClass[];
+  invitation_expires_at: string | null;
+  invitation_delivery_status: "PENDING" | "ACCEPTED" | "FAILED" | null;
 }
 
 export interface ApiAdminMemberList {
@@ -292,13 +299,31 @@ export type PlatformActionType =
   | "BLOCK_USER"
   | "DEACTIVATE_USER"
   | "TERMINATE_MEMBERSHIP"
-  | "REQUEST_DELETION";
+  | "REQUEST_DELETION"
+  | "REQUIRE_PASSWORD_RESET";
+
+export type PlatformMfaStatus = "DISABLED" | "PENDING" | "ENABLED";
 
 export interface ApiPlatformAccess {
   user_id: string;
   elevated: boolean;
   elevated_until: string | null;
-  mfa_status: "NOT_YET_COMPLETE";
+  mfa_status: PlatformMfaStatus;
+}
+
+export interface ApiPlatformMfaStatus {
+  status: PlatformMfaStatus;
+  pending_expires_at: string | null;
+  enabled_at: string | null;
+}
+
+export interface ApiPlatformMfaEnrollment extends ApiPlatformMfaStatus {
+  secret: string;
+  provisioning_uri: string;
+}
+
+export interface ApiPlatformRecoveryCodes extends ApiPlatformMfaStatus {
+  recovery_codes: string[];
 }
 
 export interface ApiPlatformMembership {
@@ -317,6 +342,7 @@ export interface ApiPlatformUser {
   suspended_until: string | null;
   created_at: string;
   active_session_count: number;
+  must_change_password: boolean;
   memberships: ApiPlatformMembership[];
 }
 
@@ -605,6 +631,20 @@ export const apiClient = {
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   activateMember: (input: { organization_slug: string; token: string; password: string }) =>
     request<void>("/auth/activate", { method: "POST", body: JSON.stringify(input) }),
+  requestPasswordReset: (email: string) =>
+    request<{ message: string }>("/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  completePasswordReset: (input: {
+    organization_slug: string;
+    token: string;
+    password: string;
+  }) =>
+    request<ApiSessionAction>("/auth/password-reset/complete", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   getAccount: () => request<ApiAccount>("/auth/account"),
   updateAccount: (displayName: string) =>
     request<ApiAccount>("/auth/account", {
@@ -661,6 +701,10 @@ export const apiClient = {
   reissueMemberActivation: (userId: string) =>
     request<ApiProvisionedMember>(`/admin/members/${encodeURIComponent(userId)}/activation`, {
       method: "POST",
+    }),
+  revokeMemberActivation: (userId: string) =>
+    request<void>(`/admin/members/${encodeURIComponent(userId)}/activation`, {
+      method: "DELETE",
     }),
   bulkMembers: (action: "DEACTIVATE" | "REACTIVATE", userIds: string[]) =>
     request<{ action: string; affected_count: number }>("/admin/members/bulk", {
@@ -800,10 +844,29 @@ export const apiClient = {
   markAllNotificationsRead: () =>
     request<void>("/notifications/read-all", { method: "POST" }),
   getPlatformAccess: () => request<ApiPlatformAccess>("/platform/access"),
-  elevatePlatformSession: (currentPassword: string) =>
+  elevatePlatformSession: (input: {
+    current_password: string;
+    totp_code?: string;
+    recovery_code?: string;
+  }) =>
     request<ApiPlatformAccess>("/platform/elevate", {
       method: "POST",
-      body: JSON.stringify({ current_password: currentPassword }),
+      body: JSON.stringify(input),
+    }),
+  getPlatformMfa: () => request<ApiPlatformMfaStatus>("/platform/mfa"),
+  startPlatformMfaEnrollment: () =>
+    request<ApiPlatformMfaEnrollment>("/platform/mfa/enrollment", { method: "POST" }),
+  verifyPlatformMfaEnrollment: (totpCode: string) =>
+    request<ApiPlatformRecoveryCodes>("/platform/mfa/enrollment/verify", {
+      method: "POST",
+      body: JSON.stringify({ totp_code: totpCode }),
+    }),
+  regeneratePlatformRecoveryCodes: () =>
+    request<ApiPlatformRecoveryCodes>("/platform/mfa/recovery-codes", { method: "POST" }),
+  disablePlatformMfa: (proof: { totp_code?: string; recovery_code?: string }) =>
+    request<ApiPlatformMfaStatus>("/platform/mfa", {
+      method: "DELETE",
+      body: JSON.stringify(proof),
     }),
   getPlatformUsers: (filters: {
     q?: string;

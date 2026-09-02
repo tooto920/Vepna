@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ActivationForm } from "@/components/auth/activation-form";
 
-export const metadata: Metadata = { title: "Aktivace účtu | Vepna" };
+export const metadata: Metadata = { title: "Aktivace účtu | Vepna", referrer: "no-referrer" };
 
 export default async function ActivatePage({
   searchParams,

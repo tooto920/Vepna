@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useState 
 import Link from "next/link";
 import { Badge, Button, ErrorState, SkeletonCard, TextField, buttonStyles } from "@/components/ui";
 import { ApiClientError, apiClient } from "@/lib/api-client";
+import { PlatformMfaPanel } from "@/components/platform/platform-mfa-panel";
 import type {
   ApiPlatformAccess,
   ApiPlatformAuditEvent,
@@ -15,7 +16,7 @@ import type {
   PlatformPendingAction,
 } from "@/lib/api-client";
 
-type View = "overview" | "users" | "organizations" | "security" | "audit";
+type View = "overview" | "users" | "organizations" | "security" | "mfa" | "audit";
 const USER_PAGE_SIZE = 50;
 
 interface StagedAction extends PlatformPendingAction {
@@ -29,6 +30,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "users", label: "Uživatelé" },
   { id: "organizations", label: "Organizace" },
   { id: "security", label: "Bezpečnost" },
+  { id: "mfa", label: "MFA" },
   { id: "audit", label: "Audit" },
 ];
 
@@ -48,6 +50,7 @@ const ACTION_LABELS: Record<PlatformActionType, string> = {
   DEACTIVATE_USER: "Deaktivovat účet",
   TERMINATE_MEMBERSHIP: "Ukončit členství",
   REQUEST_DELETION: "Vyžádat výmaz",
+  REQUIRE_PASSWORD_RESET: "Vyžádat změnu hesla",
 };
 
 const HIGH_RISK = new Set<PlatformActionType>([
@@ -56,6 +59,7 @@ const HIGH_RISK = new Set<PlatformActionType>([
   "TERMINATE_MEMBERSHIP",
   "REQUEST_DELETION",
   "REACTIVATE_USER",
+  "REQUIRE_PASSWORD_RESET",
 ]);
 
 function message(error: unknown): string {
@@ -101,6 +105,7 @@ export function PlatformControl() {
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [pending, setPending] = useState<StagedAction[]>([]);
   const [reauthPassword, setReauthPassword] = useState("");
+  const [reauthTotp, setReauthTotp] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -194,7 +199,10 @@ export function PlatformControl() {
           setError("Vysoce rizikové změny vyžadují nové ověření současným heslem.");
           return;
         }
-        const elevatedAccess = await apiClient.elevatePlatformSession(reauthPassword);
+        const elevatedAccess = await apiClient.elevatePlatformSession({
+          current_password: reauthPassword,
+          ...(access?.mfa_status === "ENABLED" ? { totp_code: reauthTotp } : {}),
+        });
         setAccess(elevatedAccess);
       }
       const result = await apiClient.applyPlatformActions(
@@ -209,6 +217,7 @@ export function PlatformControl() {
       );
       setPending([]);
       setReauthPassword("");
+      setReauthTotp("");
       setAnnouncement(
         `Použito změn: ${result.applied_count}. Odvoláno sessions: ${result.revoked_session_count}.`,
       );
@@ -288,16 +297,16 @@ export function PlatformControl() {
                 <DarkPanel title="Bezpečnostní hranice">
                   <ul className="space-y-3 text-body-sm text-white/75">
                     <li>Platformový operátor je samostatný databázový grant, nikoli role školy.</li>
-                    <li>Vysoce rizikové akce vyžadují znovuzadání hesla a krátké zvýšené oprávnění.</li>
+                    <li>Vysoce rizikové akce vyžadují znovuzadání hesla, a při zapnutém MFA také čerstvý TOTP kód.</li>
                     <li>Omezení účtu okamžitě odvolá aktivní sessions a platí při každém requestu.</li>
                     <li>Databázové RLS zůstává aktivní; platformové cesty jsou úzce omezené.</li>
                   </ul>
                 </DarkPanel>
                 <DarkPanel title="Známé hranice">
                   <dl className="space-y-4 text-body-sm">
-                    <div><dt className="font-semibold text-warning-bg">PLATFORM MFA</dt><dd className="mt-1 text-white/65">NOT YET COMPLETE — TOTP není vydáván ani předstírán.</dd></div>
+                    <div><dt className="font-semibold text-warning-bg">PLATFORM MFA</dt><dd className="mt-1 text-white/65">{access.mfa_status === "ENABLED" ? "Zapnuté; zvýšení oprávnění vyžaduje TOTP nebo jednorázový recovery kód." : "Dostupné v samostatné sekci MFA."}</dd></div>
                     <div><dt className="font-semibold">Výmaz účtu</dt><dd className="mt-1 text-white/65">Pouze žádost DELETION_PENDING. Fyzické smazání není tlačítko v konzoli.</dd></div>
-                    <div><dt className="font-semibold">Reset hesla</dt><dd className="mt-1 text-white/65">Není dostupný bez bezpečného produkčního recovery kanálu.</dd></div>
+                    <div><dt className="font-semibold">Reset hesla</dt><dd className="mt-1 text-white/65">Operátor může pouze vynutit bezpečný recovery tok; nikdy negeneruje náhradní heslo.</dd></div>
                   </dl>
                 </DarkPanel>
               </div>
@@ -329,6 +338,7 @@ export function PlatformControl() {
 
           {view === "organizations" ? <OrganizationsView organizations={organizations} /> : null}
           {view === "security" ? <SecurityView security={security} /> : null}
+          {view === "mfa" ? <PlatformMfaPanel access={access} onAccess={setAccess} /> : null}
           {view === "audit" ? <AuditView events={audit} /> : null}
         </div>
       </div>
@@ -338,7 +348,7 @@ export function PlatformControl() {
           <div className="flex items-start justify-between gap-3"><div><p className="section-kicker">PENDING CHANGES</p><h2 className="mt-1 text-h3 font-semibold">{pending.length} čekajících změn</h2></div><Button type="button" size="sm" variant="ghost" onClick={() => setPending([])}>Vyprázdnit</Button></div>
           <ul className="mt-3 space-y-2 text-body-sm">{pendingSummary.map(([action, count]) => <li key={action} className="flex justify-between"><span>{ACTION_LABELS[action]}</span><span className="font-mono tnum">{count}</span></li>)}</ul>
           <ul className="mt-4 max-h-36 space-y-2 overflow-y-auto border-y border-line py-3">{pending.map((item) => <li key={item.id} className="flex items-center justify-between gap-3 text-caption"><span className="min-w-0 truncate"><strong>{item.targetLabel}</strong> · {ACTION_LABELS[item.action]}</span><button type="button" className="min-h-11 shrink-0 px-2 text-danger underline" onClick={() => setPending((current) => current.filter((candidate) => candidate.id !== item.id))}>Odebrat</button></li>)}</ul>
-          {pending.some((item) => HIGH_RISK.has(item.action)) && !access.elevated ? <TextField label="Současné heslo pro zvýšené oprávnění" type="password" autoComplete="current-password" value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} className="mt-4" required /> : null}
+          {pending.some((item) => HIGH_RISK.has(item.action)) && !access.elevated ? <><TextField label="Současné heslo pro zvýšené oprávnění" type="password" autoComplete="current-password" value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} className="mt-4" required />{access.mfa_status === "ENABLED" ? <TextField label="TOTP kód" inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={6} value={reauthTotp} onChange={(event) => setReauthTotp(event.target.value)} className="mt-3" required /> : null}</> : null}
           <p className="mt-4 text-caption text-ink-600">Server znovu ověří oprávnění i každý cíl. Pokud jediná položka selže, transakce neprovede nic.</p>
           <Button type="submit" variant={pending.some((item) => HIGH_RISK.has(item.action)) ? "danger" : "dark"} loading={busy} className="mt-4 w-full">Použít změny</Button>
         </form>
@@ -356,7 +366,7 @@ function DarkPanel({ title, children }: { title: string; children: React.ReactNo
 }
 
 function UserActionPanel({ user, reason, setReason, suspendUntil, setSuspendUntil, deleteConfirmation, setDeleteConfirmation, onStage, onClose }: { user: ApiPlatformUser; reason: string; setReason: (value: string) => void; suspendUntil: string; setSuspendUntil: (value: string) => void; deleteConfirmation: string; setDeleteConfirmation: (value: string) => void; onStage: (action: PlatformActionType, organizationId?: string) => void; onClose: () => void }) {
-  return <aside aria-labelledby="account-actions-title" className="mt-5 rounded-md border border-white/20 bg-white/[0.05] p-5"><div className="flex items-start justify-between gap-4"><div><p className="text-caption text-white/55">PŘESNÝ CÍL</p><h3 id="account-actions-title" className="mt-1 text-h3 font-semibold">{user.display_name}</h3><p className="mt-1 font-mono text-caption text-white/60">{user.email} · {user.id}</p></div><Button variant="secondary" size="sm" onClick={onClose}>Zavřít</Button></div><div className="mt-5 grid gap-4 lg:grid-cols-2"><TextField label="Důvod administrativní akce" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} className="[&_label]:text-white/75" /><TextField label="Pozastavit do (volitelné)" type="datetime-local" value={suspendUntil} onChange={(event) => setSuspendUntil(event.target.value)} className="[&_label]:text-white/75" /></div><div className="mt-4 flex flex-wrap gap-2"><Button variant="secondary" onClick={() => onStage("REVOKE_SESSIONS")}>Odvolat sessions</Button>{user.state === "ACTIVE" ? <Button variant="secondary" onClick={() => onStage("SUSPEND_USER")}>Pozastavit</Button> : <Button variant="secondary" onClick={() => onStage("REACTIVATE_USER")}>Reaktivovat</Button>}<Button variant="danger" onClick={() => onStage("BLOCK_USER")}>Blokovat</Button><Button variant="danger" onClick={() => onStage("DEACTIVATE_USER")}>Deaktivovat</Button></div>{user.memberships.length ? <div className="mt-5 border-t border-white/15 pt-4"><h4 className="font-semibold">Členství</h4><ul className="mt-2 space-y-2">{user.memberships.map((membership) => <li key={membership.organization_id} className="flex flex-col gap-2 rounded-sm bg-black/15 p-3 sm:flex-row sm:items-center sm:justify-between"><span className="text-body-sm">{membership.organization_name} · {membership.role} · {membership.active ? "aktivní" : "ukončené"}</span>{membership.active ? <Button size="sm" variant="danger" onClick={() => onStage("TERMINATE_MEMBERSHIP", membership.organization_id)}>Ukončit členství</Button> : null}</li>)}</ul></div> : null}<div className="mt-5 border-t border-danger/60 pt-4"><h4 className="font-semibold text-danger-bg">Žádost o výmaz — extrémní riziko</h4><p className="mt-1 text-caption text-white/60">Fyzická data se nemažou. Účet přejde do DELETION_PENDING a čeká na řízené právní/datové posouzení.</p><TextField label={`Pro potvrzení opište ${user.email}`} value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} className="mt-3 [&_label]:text-white/75" /><Button variant="danger" className="mt-3" onClick={() => onStage("REQUEST_DELETION")}>Přidat žádost o výmaz</Button></div></aside>;
+  return <aside aria-labelledby="account-actions-title" className="mt-5 rounded-md border border-white/20 bg-white/[0.05] p-5"><div className="flex items-start justify-between gap-4"><div><p className="text-caption text-white/55">PŘESNÝ CÍL</p><h3 id="account-actions-title" className="mt-1 text-h3 font-semibold">{user.display_name}</h3><p className="mt-1 font-mono text-caption text-white/60">{user.email} · {user.id}</p></div><Button variant="secondary" size="sm" onClick={onClose}>Zavřít</Button></div><div className="mt-5 grid gap-4 lg:grid-cols-2"><TextField label="Důvod administrativní akce" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} className="[&_label]:text-white/75" /><TextField label="Pozastavit do (volitelné)" type="datetime-local" value={suspendUntil} onChange={(event) => setSuspendUntil(event.target.value)} className="[&_label]:text-white/75" /></div><div className="mt-4 flex flex-wrap gap-2"><Button variant="secondary" onClick={() => onStage("REVOKE_SESSIONS")}>Odvolat sessions</Button><Button variant="secondary" disabled={user.must_change_password} onClick={() => onStage("REQUIRE_PASSWORD_RESET")}>{user.must_change_password ? "Změna hesla už vyžadována" : "Vyžádat změnu hesla"}</Button>{user.state === "ACTIVE" ? <Button variant="secondary" onClick={() => onStage("SUSPEND_USER")}>Pozastavit</Button> : <Button variant="secondary" onClick={() => onStage("REACTIVATE_USER")}>Reaktivovat</Button>}<Button variant="danger" onClick={() => onStage("BLOCK_USER")}>Blokovat</Button><Button variant="danger" onClick={() => onStage("DEACTIVATE_USER")}>Deaktivovat</Button></div>{user.memberships.length ? <div className="mt-5 border-t border-white/15 pt-4"><h4 className="font-semibold">Členství</h4><ul className="mt-2 space-y-2">{user.memberships.map((membership) => <li key={membership.organization_id} className="flex flex-col gap-2 rounded-sm bg-black/15 p-3 sm:flex-row sm:items-center sm:justify-between"><span className="text-body-sm">{membership.organization_name} · {membership.role} · {membership.active ? "aktivní" : "ukončené"}</span>{membership.active ? <Button size="sm" variant="danger" onClick={() => onStage("TERMINATE_MEMBERSHIP", membership.organization_id)}>Ukončit členství</Button> : null}</li>)}</ul></div> : null}<div className="mt-5 border-t border-danger/60 pt-4"><h4 className="font-semibold text-danger-bg">Žádost o výmaz — extrémní riziko</h4><p className="mt-1 text-caption text-white/60">Fyzická data se nemažou. Účet přejde do DELETION_PENDING a čeká na řízené právní/datové posouzení.</p><TextField label={`Pro potvrzení opište ${user.email}`} value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} className="mt-3 [&_label]:text-white/75" /><Button variant="danger" className="mt-3" onClick={() => onStage("REQUEST_DELETION")}>Přidat žádost o výmaz</Button></div></aside>;
 }
 
 function OrganizationsView({ organizations }: { organizations: ApiPlatformOrganization[] }) {

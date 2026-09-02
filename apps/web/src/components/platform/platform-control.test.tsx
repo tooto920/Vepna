@@ -134,9 +134,9 @@ describe("PlatformControl", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Použít změny" }));
     await waitFor(() =>
-      expect(apiClientMock.elevatePlatformSession).toHaveBeenCalledWith(
-        "operator-current-password",
-      ),
+      expect(apiClientMock.elevatePlatformSession).toHaveBeenCalledWith({
+        current_password: "operator-current-password",
+      }),
     );
     expect(apiClientMock.applyPlatformActions).toHaveBeenCalledWith([
       {

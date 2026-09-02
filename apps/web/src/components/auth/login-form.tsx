@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { apiClient, ApiClientError } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
+import Link from "next/link";
 
 export function LoginForm() {
   const router = useRouter();
@@ -48,6 +49,11 @@ export function LoginForm() {
         required
         maxLength={320}
       />
+      <div className="-mt-3 flex justify-end">
+        <Link href="/forgot-password" className="inline-flex min-h-11 items-center text-body-sm font-medium text-accent-700 underline-offset-4 hover:underline">
+          Zapomněli jste heslo?
+        </Link>
+      </div>
       <TextField
         label="Heslo"
         type="password"
