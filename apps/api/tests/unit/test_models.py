@@ -42,6 +42,9 @@ def test_identity_metadata_contains_expected_tables_and_tenant_keys() -> None:
         "platform_operators",
         "platform_user_controls",
         "platform_audit_events",
+        "password_reset_tokens",
+        "platform_mfa_factors",
+        "platform_mfa_recovery_codes",
     }
     assert "organization_id" in Membership.__table__.c
     assert "organization_id" in AuthSession.__table__.c

@@ -116,3 +116,17 @@ def test_platform_control_migration_is_linear_and_preserves_rls() -> None:
     assert "REVOKE ALL ON FUNCTION vepna_is_platform_operator(uuid) FROM PUBLIC" in source
     assert 'for table in ("memberships", "sessions")' in source
     assert '"FOR UPDATE USING (vepna_platform_authorized()) "' in source
+
+
+def test_account_recovery_mfa_migration_is_linear_and_fail_closed() -> None:
+    migration = Path(__file__).parents[2] / "alembic" / "versions" / "0009_account_recovery_mfa.py"
+    source = migration.read_text(encoding="utf-8")
+    assert 'down_revision: Union[str, None] = "0008_platform_control"' in source
+    assert "password_reset_tokens" in source
+    assert "platform_mfa_factors" in source
+    assert "token_hash" in source
+    assert "ENABLE ROW LEVEL SECURITY" in source
+    assert "FORCE ROW LEVEL SECURITY" in source
+    assert "vepna_complete_password_reset" in source
+    assert "SECURITY DEFINER" in source
+    assert "REVOKE ALL ON FUNCTION" in source

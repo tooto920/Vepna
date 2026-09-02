@@ -17,6 +17,11 @@ def make_client(**overrides: object) -> TestClient:
             ),
             "cors_origins": ["https://app.example.test"],
             "ai_provider": "ollama",
+            "email_provider": "smtp",
+            "email_public_origin": "https://app.example.test",
+            "email_smtp_host": "smtp.example.test",
+            "email_smtp_starttls": True,
+            "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
             **overrides,
         }
     settings = Settings(**overrides)  # type: ignore[arg-type]

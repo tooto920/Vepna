@@ -56,6 +56,20 @@ class ActivationError(VepnaError):
     public_message = "Aktivační odkaz je neplatný nebo vypršel."
 
 
+class PasswordResetError(VepnaError):
+    """Generic reset failure that never distinguishes token state."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    public_message = "Odkaz pro změnu hesla je neplatný nebo vypršel."
+
+
+class PasswordResetRequiredError(VepnaError):
+    """A valid credential was proven, but policy requires account recovery."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    public_message = "Před přihlášením je nutné bezpečně změnit heslo."
+
+
 class CsrfError(VepnaError):
     status_code = status.HTTP_403_FORBIDDEN
     public_message = "Bezpečnostní token požadavku je neplatný."

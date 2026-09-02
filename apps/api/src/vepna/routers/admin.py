@@ -1,14 +1,15 @@
 """School-admin member lifecycle and bounded organization operations."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vepna.account_security import deliver_invitation
 from vepna.auth import hash_password, hash_session_token, new_session_token, normalize_email
 from vepna.auth_deps import CurrentPrincipal
 from vepna.config import get_settings
@@ -20,18 +21,22 @@ from vepna.models import (
     ClassMembership,
     MemberActivationToken,
     Membership,
+    Organization,
     SchoolClass,
     TeacherClassAssignment,
     User,
 )
 from vepna.pagination import PaginationParams
 from vepna.policy import require_role
+from vepna.rate_limit import enforce_sensitive_action_rate_limit
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 _MANAGEABLE_ROLES = {"STUDENT", "TEACHER"}
 _MAX_BULK_MEMBERS = 50
 
-MemberStatus = Literal["PROVISIONED", "ACTIVE", "DEACTIVATED"]
+MemberStatus = Literal[
+    "PROVISIONED", "INVITATION_SENT", "INVITATION_EXPIRED", "ACTIVE", "DEACTIVATED"
+]
 MemberRole = Literal["STUDENT", "TEACHER"]
 
 
@@ -52,6 +57,8 @@ class AdminMemberResponse(BaseModel):
     deactivated_at: datetime | None
     active_session_count: int
     classes: list[MemberClassSummary]
+    invitation_expires_at: datetime | None = None
+    invitation_delivery_status: Literal["PENDING", "ACCEPTED", "FAILED"] | None = None
 
 
 class AdminMemberListResponse(BaseModel):
@@ -124,10 +131,17 @@ class AuditEventResponse(BaseModel):
     created_at: datetime
 
 
-def _member_status(user: User, membership: Membership) -> MemberStatus:
+def _member_status(
+    user: User, membership: Membership, activation: MemberActivationToken | None = None
+) -> MemberStatus:
     if not membership.is_active:
         return "DEACTIVATED"
     if not user.is_active or membership.activated_at is None:
+        if activation is not None and activation.revoked_at is None and activation.used_at is None:
+            if activation.expires_at <= datetime.now(UTC):
+                return "INVITATION_EXPIRED"
+            if activation.delivery_status in {"PENDING", "ACCEPTED", "FAILED"}:
+                return "INVITATION_SENT"
         return "PROVISIONED"
     return "ACTIVE"
 
@@ -215,18 +229,46 @@ async def _member_responses(
             MemberClassSummary(id=class_id, name=class_name, assignment_type="TEACHER")
         )
     counts = {user_id: int(count) for user_id, count in session_rows}
+    activation_rows = (
+        await session.scalars(
+            select(MemberActivationToken)
+            .where(
+                MemberActivationToken.organization_id == organization_id,
+                MemberActivationToken.user_id.in_(user_ids),
+            )
+            .order_by(
+                MemberActivationToken.user_id,
+                MemberActivationToken.created_at.desc(),
+                MemberActivationToken.id.desc(),
+            )
+        )
+    ).all()
+    latest_activation: dict[UUID, MemberActivationToken] = {}
+    for activation in activation_rows:
+        latest_activation.setdefault(activation.user_id, activation)
     return [
         AdminMemberResponse(
             user_id=user.id,
             email=user.email,
             display_name=user.display_name,
             role=membership.role,
-            status=_member_status(user, membership),
+            status=_member_status(user, membership, latest_activation.get(user.id)),
             created_at=membership.created_at,
             activated_at=membership.activated_at,
             deactivated_at=membership.deactivated_at,
             active_session_count=counts.get(user.id, 0),
             classes=classes[user.id],
+            invitation_expires_at=(
+                latest_activation[user.id].expires_at if user.id in latest_activation else None
+            ),
+            invitation_delivery_status=(
+                cast(
+                    Literal["PENDING", "ACCEPTED", "FAILED"],
+                    latest_activation[user.id].delivery_status,
+                )
+                if user.id in latest_activation
+                else None
+            ),
         )
         for user, membership in rows
     ]
@@ -240,7 +282,7 @@ async def _single_member_response(
 
 async def _issue_activation_token(
     session: AsyncSession, *, organization_id: UUID, user_id: UUID, actor_user_id: UUID
-) -> tuple[str, datetime]:
+) -> tuple[str, datetime, UUID]:
     now = datetime.now(UTC)
     await session.execute(
         update(MemberActivationToken)
@@ -249,20 +291,20 @@ async def _issue_activation_token(
             MemberActivationToken.user_id == user_id,
             MemberActivationToken.used_at.is_(None),
         )
-        .values(used_at=now)
+        .values(revoked_at=now)
     )
     raw_token = new_session_token()
     expires_at = now + timedelta(hours=get_settings().member_activation_ttl_hours)
-    session.add(
-        MemberActivationToken(
-            organization_id=organization_id,
-            user_id=user_id,
-            token_hash=hash_session_token(raw_token),
-            expires_at=expires_at,
-            created_by_user_id=actor_user_id,
-        )
+    token = MemberActivationToken(
+        organization_id=organization_id,
+        user_id=user_id,
+        token_hash=hash_session_token(raw_token),
+        expires_at=expires_at,
+        created_by_user_id=actor_user_id,
     )
-    return raw_token, expires_at
+    session.add(token)
+    await session.flush()
+    return raw_token, expires_at, token.id
 
 
 async def _revoke_member_sessions(
@@ -327,7 +369,7 @@ async def list_members(
                     Membership.activated_at.is_not(None),
                 ]
             )
-        elif member_status == "PROVISIONED":
+        elif member_status in {"PROVISIONED", "INVITATION_SENT", "INVITATION_EXPIRED"}:
             filters.extend(
                 [
                     Membership.is_active.is_(True),
@@ -372,13 +414,25 @@ async def get_member(user_id: UUID, principal: CurrentPrincipal) -> AdminMemberR
 async def provision_member(
     payload: ProvisionMemberRequest,
     principal: CurrentPrincipal,
+    request: Request,
+    background_tasks: BackgroundTasks,
     response: Response,
 ) -> ProvisionMemberResponse:
     require_role(principal, {"SCHOOL_ADMIN"})
+    await enforce_sensitive_action_rate_limit(
+        request, scope="member-invitation", subject=str(principal.user_id)
+    )
     activation_token: str | None = None
     activation_expires_at: datetime | None = None
+    activation_token_id: UUID | None = None
+    organization: Organization | None = None
     now = datetime.now(UTC)
     async with db_session(principal.organization_id) as session:
+        organization = await session.scalar(
+            select(Organization).where(Organization.id == principal.organization_id)
+        )
+        if organization is None:
+            raise NotFoundError()
         user = await session.scalar(select(User).where(User.email == payload.email))
         if user is not None:
             existing = await session.scalar(
@@ -415,7 +469,11 @@ async def provision_member(
             )
             session.add(membership)
             await session.flush()
-            activation_token, activation_expires_at = await _issue_activation_token(
+            (
+                activation_token,
+                activation_expires_at,
+                activation_token_id,
+            ) = await _issue_activation_token(
                 session,
                 organization_id=principal.organization_id,
                 user_id=user.id,
@@ -436,25 +494,56 @@ async def provision_member(
         )
         await session.flush()
         member = await _single_member_response(session, principal.organization_id, user, membership)
+    if (
+        activation_token is not None
+        and activation_token_id is not None
+        and organization is not None
+    ):
+        background_tasks.add_task(
+            deliver_invitation,
+            organization_id=organization.id,
+            organization_name=organization.name,
+            organization_slug=organization.slug,
+            token_id=activation_token_id,
+            raw_token=activation_token,
+            recipient=user.email,
+        )
     response.headers["Cache-Control"] = "no-store"
     return ProvisionMemberResponse(
         member=member,
-        activation_token=activation_token,
+        activation_token=(
+            activation_token
+            if get_settings().email_dev_token_preview and not get_settings().is_production
+            else None
+        ),
         activation_expires_at=activation_expires_at,
     )
 
 
 @router.post("/members/{user_id}/activation", response_model=ProvisionMemberResponse)
 async def reissue_activation(
-    user_id: UUID, principal: CurrentPrincipal, response: Response
+    user_id: UUID,
+    request: Request,
+    principal: CurrentPrincipal,
+    background_tasks: BackgroundTasks,
+    response: Response,
 ) -> ProvisionMemberResponse:
     require_role(principal, {"SCHOOL_ADMIN"})
+    await enforce_sensitive_action_rate_limit(
+        request, scope="member-invitation", subject=str(principal.user_id)
+    )
+    organization: Organization | None = None
     async with db_session(principal.organization_id) as session:
+        organization = await session.scalar(
+            select(Organization).where(Organization.id == principal.organization_id)
+        )
+        if organization is None:
+            raise NotFoundError()
         user, membership = await _load_member(session, principal.organization_id, user_id)
         _assert_manageable(principal, membership)
-        if _member_status(user, membership) != "PROVISIONED":
+        if user.is_active and membership.activated_at is not None:
             raise ConflictError("Aktivaci lze obnovit pouze u neaktivovaného účtu.")
-        raw_token, expires_at = await _issue_activation_token(
+        raw_token, expires_at, token_id = await _issue_activation_token(
             session,
             organization_id=principal.organization_id,
             user_id=user.id,
@@ -471,10 +560,69 @@ async def reissue_activation(
             )
         )
         member = await _single_member_response(session, principal.organization_id, user, membership)
+    background_tasks.add_task(
+        deliver_invitation,
+        organization_id=organization.id,
+        organization_name=organization.name,
+        organization_slug=organization.slug,
+        token_id=token_id,
+        raw_token=raw_token,
+        recipient=user.email,
+    )
     response.headers["Cache-Control"] = "no-store"
     return ProvisionMemberResponse(
-        member=member, activation_token=raw_token, activation_expires_at=expires_at
+        member=member,
+        activation_token=(
+            raw_token
+            if get_settings().email_dev_token_preview and not get_settings().is_production
+            else None
+        ),
+        activation_expires_at=expires_at,
     )
+
+
+@router.delete("/members/{user_id}/activation", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_activation(
+    user_id: UUID,
+    request: Request,
+    principal: CurrentPrincipal,
+    response: Response,
+) -> Response:
+    require_role(principal, {"SCHOOL_ADMIN"})
+    await enforce_sensitive_action_rate_limit(
+        request, scope="member-invitation", subject=str(principal.user_id)
+    )
+    now = datetime.now(UTC)
+    async with db_session(principal.organization_id) as session:
+        user, membership = await _load_member(session, principal.organization_id, user_id)
+        _assert_manageable(principal, membership)
+        if user.is_active and membership.activated_at is not None:
+            raise ConflictError("Aktivní účet nemá pozvánku k odvolání.")
+        result = await session.execute(
+            update(MemberActivationToken)
+            .where(
+                MemberActivationToken.organization_id == principal.organization_id,
+                MemberActivationToken.user_id == user_id,
+                MemberActivationToken.used_at.is_(None),
+                MemberActivationToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        if not result.rowcount:
+            raise ConflictError("Neexistuje aktivní pozvánka k odvolání.")
+        session.add(
+            AuditLog(
+                organization_id=principal.organization_id,
+                actor_user_id=principal.user_id,
+                action="member.invitation_revoked",
+                resource_type="membership",
+                resource_id=str(user_id),
+                event_metadata={},
+            )
+        )
+    response.headers["Cache-Control"] = "no-store"
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @router.patch("/members/{user_id}/role", response_model=AdminMemberResponse)

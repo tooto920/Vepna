@@ -16,6 +16,8 @@ dependencies = [
     "structlog==24.4.0",
     "prometheus-client==0.21.0",
     "argon2-cffi==23.1.0",
+    "cryptography==50.0.1",
+    "pyotp==2.10.0",
     "uuid6==2024.7.10",
     "httpx==0.27.2",
 ]
@@ -74,7 +76,7 @@ files = ["src"]
 plugins = []
 
 [[tool.mypy.overrides]]
-module = ["argon2.*", "uuid6.*", "prometheus_client.*"]
+module = ["argon2.*", "pyotp.*", "uuid6.*", "prometheus_client.*"]
 ignore_missing_imports = true
 
 # -----------------------------------------------------------------------------

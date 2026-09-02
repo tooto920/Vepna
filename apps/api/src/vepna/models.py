@@ -11,6 +11,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -75,6 +76,9 @@ class User(Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint("email = lower(email)", name="ck_users_email_lowercase"),
@@ -126,6 +130,14 @@ class MemberActivationToken(Base):
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", server_default=text("'PENDING'")
+    )
+    delivery_last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivery_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by_user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -148,9 +160,59 @@ class MemberActivationToken(Base):
             "ix_member_activation_org_user_active",
             "organization_id",
             "user_id",
-            postgresql_where=text("used_at IS NULL"),
+            unique=True,
+            postgresql_where=text("used_at IS NULL AND revoked_at IS NULL"),
         ),
         Index("ix_member_activation_expires", "expires_at"),
+        CheckConstraint(
+            "delivery_status IN ('PENDING', 'ACCEPTED', 'FAILED')",
+            name="ck_member_activation_delivery_status",
+        ),
+    )
+
+
+class PasswordResetToken(Base):
+    """One-time password recovery capability, purpose-bound by its table."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid7)
+    organization_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="PENDING", server_default=text("'PENDING'")
+    )
+    delivery_last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivery_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["memberships.organization_id", "memberships.user_id"],
+            ondelete="CASCADE",
+            name="fk_password_reset_membership",
+        ),
+        CheckConstraint(
+            "delivery_status IN ('PENDING', 'ACCEPTED', 'FAILED')",
+            name="ck_password_reset_delivery_status",
+        ),
+        Index(
+            "ix_password_reset_org_user_active",
+            "organization_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("used_at IS NULL AND revoked_at IS NULL"),
+        ),
+        Index("ix_password_reset_expires", "expires_at"),
     )
 
 
@@ -247,6 +309,54 @@ class PlatformOperator(Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlatformMfaFactor(Base):
+    """Encrypted pending or verified TOTP factor for one platform operator."""
+
+    __tablename__ = "platform_mfa_factors"
+
+    user_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey("platform_operators.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    secret_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    pending_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_step: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class PlatformMfaRecoveryCode(Base):
+    """Single-use recovery proof; only a SHA-256 digest is stored."""
+
+    __tablename__ = "platform_mfa_recovery_codes"
+
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey("platform_mfa_factors.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False, unique=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_platform_mfa_recovery_user_unused",
+            "user_id",
+            postgresql_where=text("used_at IS NULL"),
+        ),
+    )
 
 
 class PlatformUserControl(Base):

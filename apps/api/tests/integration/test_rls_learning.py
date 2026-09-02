@@ -20,6 +20,7 @@ TENANT_TABLES = (
     "sessions",
     "audit_logs",
     "member_activation_tokens",
+    "password_reset_tokens",
     "school_classes",
     "class_memberships",
     "teacher_class_assignments",
@@ -53,6 +54,7 @@ def _ids() -> dict[str, UUID]:
             "admin_notification",
             "student_notification",
             "activation",
+            "password_reset",
         )
     }
 
@@ -100,6 +102,18 @@ async def _seed_tenant(connection: AsyncConnection, ids: dict[str, UUID], label:
             "now() + interval '1 hour', :admin)"
         ),
         {**ids, "token_hash": ids["activation"].bytes + ids["activation"].bytes},
+    )
+    await connection.execute(
+        text(
+            "INSERT INTO password_reset_tokens "
+            "(id, organization_id, user_id, token_hash, expires_at) "
+            "VALUES (:password_reset, :org, :student, :token_hash, "
+            "now() + interval '30 minutes')"
+        ),
+        {
+            **ids,
+            "token_hash": ids["password_reset"].bytes + ids["password_reset"].bytes,
+        },
     )
     await connection.execute(
         text(
@@ -368,6 +382,7 @@ async def test_runtime_role_isolates_every_tenant_object_and_mutation() -> None:
         async with migration_engine.begin() as connection:
             for table in (
                 "notifications",
+                "password_reset_tokens",
                 "member_activation_tokens",
                 "ai_usage",
                 "ai_messages",

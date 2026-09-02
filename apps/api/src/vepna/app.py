@@ -29,6 +29,7 @@ from vepna.config import (
     validate_runtime_settings,
 )
 from vepna.db import check_database_connection, dispose_engine
+from vepna.emailing import reset_email_provider
 from vepna.errors import install_error_handlers
 from vepna.logging import RequestContextMiddleware, configure_logging, get_logger
 from vepna.rate_limit import close_rate_limiter
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         reset_ai_tutor_service()
+        reset_email_provider()
         await shutdown_inference_engine()
         await close_ai_limiter(settings.redis_url)
         await close_rate_limiter(settings.redis_url)

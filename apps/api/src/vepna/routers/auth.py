@@ -4,10 +4,15 @@ import hashlib
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
+from vepna.account_security import (
+    deliver_security_notice,
+    privacy_hash,
+    process_password_reset_request,
+)
 from vepna.auth import (
     csrf_cookie_name,
     hash_password,
@@ -25,7 +30,13 @@ from vepna.auth import (
 from vepna.auth_deps import CurrentPrincipal
 from vepna.config import get_settings
 from vepna.db import db_session
-from vepna.errors import ActivationError, ConflictError, NotFoundError
+from vepna.errors import (
+    ActivationError,
+    ConflictError,
+    NotFoundError,
+    PasswordResetError,
+    PasswordResetRequiredError,
+)
 from vepna.logging import get_logger
 from vepna.models import (
     AuditLog,
@@ -126,6 +137,36 @@ class ActivateMemberRequest(BaseModel):
     password: str = Field(min_length=12, max_length=128)
 
 
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def _normalize_email(cls, value: str) -> str:
+        try:
+            return normalize_email(value)
+        except ValueError as exc:
+            raise ValueError("email must be a valid address") from exc
+
+
+class PasswordResetRequestResponse(BaseModel):
+    message: str
+
+
+class CompletePasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    organization_slug: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    token: str = Field(min_length=32, max_length=512)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class CompletePasswordResetResponse(BaseModel):
+    revoked_count: int
+
+
 class AccountResponse(BaseModel):
     user_id: UUID
     email: str
@@ -178,6 +219,7 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
         raise reject_authentication()
 
     failed = False
+    password_reset_required = False
     raw_token: str | None = None
     expires_at = session_expiry(settings)
     user: User | None = None
@@ -220,6 +262,18 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
                         event_metadata={"method": "password"},
                     )
                 )
+            elif candidate_user.must_change_password:
+                password_reset_required = True
+                session.add(
+                    AuditLog(
+                        organization_id=organization.id,
+                        actor_user_id=candidate_user.id,
+                        action="auth.login_password_reset_required",
+                        resource_type="user",
+                        resource_id=str(candidate_user.id),
+                        event_metadata={},
+                    )
+                )
             else:
                 user, membership = candidate_user, candidate_membership
                 raw_token = new_session_token()
@@ -248,6 +302,10 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
     if failed:
         _log_login_failure(payload)
         raise reject_authentication()
+    if password_reset_required:
+        _clear_auth_cookies(response)
+        _set_no_store(response)
+        raise PasswordResetRequiredError()
     if user is None or membership is None or raw_token is None:
         logger.error("auth_login_invariant_failed")
         raise reject_authentication()
@@ -317,7 +375,12 @@ async def activate_member(
                 MemberActivationToken.token_hash == hash_session_token(payload.token),
             )
         )
-        if activation is None or activation.used_at is not None or activation.expires_at <= now:
+        if (
+            activation is None
+            or activation.used_at is not None
+            or activation.revoked_at is not None
+            or activation.expires_at <= now
+        ):
             verify_password(_DUMMY_PASSWORD_HASH, payload.password)
             failed = True
             if activation is not None:
@@ -351,6 +414,7 @@ async def activate_member(
                 user.password_hash = hash_password(payload.password)
                 user.is_active = True
                 user.deactivated_at = None
+                user.must_change_password = False
                 membership.activated_at = now
                 activation.used_at = now
                 session.add(
@@ -368,6 +432,94 @@ async def activate_member(
     _set_no_store(response)
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
+
+
+@router.post(
+    "/password-reset/request",
+    response_model=PasswordResetRequestResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_password_reset(
+    payload: PasswordResetRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    response: Response,
+) -> PasswordResetRequestResponse:
+    """Accept every well-formed request without exposing account existence."""
+    await enforce_sensitive_action_rate_limit(
+        request, scope="password-reset-request", subject=privacy_hash(payload.email)
+    )
+    background_tasks.add_task(process_password_reset_request, email=payload.email)
+    _set_no_store(response)
+    return PasswordResetRequestResponse(
+        message="Pokud způsobilý účet existuje, poslali jsme pokyny pro změnu hesla."
+    )
+
+
+@router.post("/password-reset/complete", response_model=CompletePasswordResetResponse)
+async def complete_password_reset(
+    payload: CompletePasswordResetRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    response: Response,
+) -> CompletePasswordResetResponse:
+    await enforce_sensitive_action_rate_limit(
+        request, scope="password-reset-complete", subject=privacy_hash(payload.token)
+    )
+    async with db_session() as session:
+        organization = await session.scalar(
+            select(Organization).where(
+                Organization.slug == payload.organization_slug,
+                Organization.status == "ACTIVE",
+            )
+        )
+    if organization is None:
+        hash_password(payload.password)
+        raise PasswordResetError()
+
+    row = None
+    async with db_session(organization.id) as session:
+        result = await session.execute(
+            text(
+                "SELECT user_id, organization_id, revoked_count "
+                "FROM vepna_complete_password_reset("
+                ":organization_id, :token_hash, :password_hash, :now)"
+            ),
+            {
+                "organization_id": organization.id,
+                "token_hash": bytes.fromhex(privacy_hash(payload.token)),
+                "password_hash": hash_password(payload.password),
+                "now": datetime.now(UTC),
+            },
+        )
+        row = result.mappings().one_or_none()
+        if row is not None:
+            session.add(
+                AuditLog(
+                    organization_id=organization.id,
+                    actor_user_id=row["user_id"],
+                    action="account.password_reset_completed",
+                    resource_type="user",
+                    resource_id=str(row["user_id"]),
+                    event_metadata={"sessions_revoked": row["revoked_count"]},
+                )
+            )
+            user = await session.scalar(select(User).where(User.id == row["user_id"]))
+            if user is not None:
+                background_tasks.add_task(
+                    deliver_security_notice,
+                    recipient=user.email,
+                    heading="Heslo bylo změněno",
+                    body=(
+                        "Heslo k vašemu účtu bylo obnoveno a předchozí relace byly ukončeny. "
+                        "Pokud jste změnu neprovedli, kontaktujte správce školy."
+                    ),
+                )
+    if row is None:
+        raise PasswordResetError()
+    _clear_auth_cookies(response)
+    _set_no_store(response)
+    return CompletePasswordResetResponse(revoked_count=int(row["revoked_count"]))
 
 
 @router.get("/me", response_model=ActorResponse)
@@ -429,6 +581,7 @@ async def change_password(
     payload: ChangePasswordRequest,
     request: Request,
     principal: CurrentPrincipal,
+    background_tasks: BackgroundTasks,
 ) -> SessionActionResponse:
     await enforce_sensitive_action_rate_limit(
         request, scope="password", subject=str(principal.user_id)
@@ -436,6 +589,7 @@ async def change_password(
     now = datetime.now(UTC)
     failed = False
     revoked_count = 0
+    recipient: str | None = None
     async with db_session(principal.organization_id) as session:
         user = await session.scalar(select(User).where(User.id == principal.user_id))
         if user is None or not verify_password(user.password_hash, payload.current_password):
@@ -454,17 +608,18 @@ async def change_password(
             raise ConflictError("Nové heslo musí být odlišné od současného.")
         else:
             user.password_hash = hash_password(payload.new_password)
-            result = await session.execute(
-                update(AuthSession)
-                .where(
-                    AuthSession.organization_id == principal.organization_id,
-                    AuthSession.user_id == principal.user_id,
-                    AuthSession.id != principal.session_id,
-                    AuthSession.revoked_at.is_(None),
+            user.must_change_password = False
+            recipient = user.email
+            revoked_count = int(
+                await session.scalar(
+                    select(
+                        func.vepna_revoke_user_sessions(
+                            principal.user_id, principal.session_id, now
+                        )
+                    )
                 )
-                .values(revoked_at=now)
+                or 0
             )
-            revoked_count = int(result.rowcount or 0)
             session.add(
                 AuditLog(
                     organization_id=principal.organization_id,
@@ -477,6 +632,16 @@ async def change_password(
             )
     if failed:
         raise reject_authentication()
+    if recipient is not None:
+        background_tasks.add_task(
+            deliver_security_notice,
+            recipient=recipient,
+            heading="Heslo bylo změněno",
+            body=(
+                "Heslo k vašemu účtu bylo změněno a ostatní relace byly ukončeny. "
+                "Pokud jste změnu neprovedli, kontaktujte správce školy."
+            ),
+        )
     return SessionActionResponse(revoked_count=revoked_count)
 
 

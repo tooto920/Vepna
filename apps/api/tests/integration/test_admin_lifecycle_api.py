@@ -44,6 +44,7 @@ async def test_real_admin_member_lifecycle(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("VEPNA_ENVIRONMENT", "test")
     monkeypatch.setenv("VEPNA_DATABASE_URL", runtime_url)
     monkeypatch.setenv("VEPNA_REDIS_URL", redis_url)
+    monkeypatch.setenv("VEPNA_EMAIL_DEV_TOKEN_PREVIEW", "true")
     get_settings.cache_clear()
     db.get_engine.cache_clear()
     db._get_sessionmaker.cache_clear()
@@ -95,7 +96,11 @@ async def test_real_admin_member_lifecycle(monkeypatch: pytest.MonkeyPatch) -> N
             )
 
         app = create_app(
-            Settings(environment="test", database_url=runtime_url, redis_url=redis_url)
+            Settings(
+                environment="test",
+                database_url=runtime_url,
+                redis_url=redis_url,
+            )
         )
         with TestClient(app) as student:
             _login(student, "student@demo.vepna.local", demo_password)
@@ -144,7 +149,7 @@ async def test_real_admin_member_lifecycle(monkeypatch: pytest.MonkeyPatch) -> N
             assert provisioned.status_code == 201, provisioned.text
             body = provisioned.json()
             assert "password" not in body
-            assert body["member"]["status"] == "PROVISIONED"
+            assert body["member"]["status"] == "INVITATION_SENT"
             assert body["activation_token"]
             activation_token = body["activation_token"]
             new_user_id = body["member"]["user_id"]

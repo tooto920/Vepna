@@ -185,6 +185,59 @@ def test_login_wrong_password_is_generic_and_does_not_set_cookie(monkeypatch) ->
     assert "set-cookie" not in result.headers
 
 
+def test_valid_password_for_forced_reset_never_creates_a_session(monkeypatch) -> None:
+    organization = Organization(id=uuid4(), name="School A", slug="school-a", status="ACTIVE")
+    user = User(
+        id=uuid4(),
+        email="student@example.com",
+        password_hash=hash_password("secret"),
+        display_name="Student",
+        is_active=True,
+        must_change_password=True,
+    )
+    membership = Membership(
+        organization_id=organization.id,
+        user_id=user.id,
+        role="STUDENT",
+        is_active=True,
+    )
+    fake_session = _FakeSession(organization, user, membership)
+
+    @asynccontextmanager
+    async def fake_db_session(_organization_id=None):
+        yield fake_session
+
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with _client() as client:
+        result = client.post(
+            "/auth/login",
+            json={
+                "email": "student@example.com",
+                "password": "secret",
+                "organization_slug": "school-a",
+            },
+        )
+    assert result.status_code == 403
+    assert result.json()["error"]["code"] == "PasswordResetRequiredError"
+    assert "set-cookie" not in result.headers
+    assert not any(isinstance(value, AuthSession) for value in fake_session.added)
+
+
+def test_password_reset_request_is_anti_enumerating(monkeypatch) -> None:
+    processed: list[str] = []
+
+    async def fake_process(*, email: str) -> None:
+        processed.append(email)
+
+    monkeypatch.setattr(auth_router, "process_password_reset_request", fake_process)
+    with _client() as client:
+        real = client.post("/auth/password-reset/request", json={"email": "student@example.com"})
+        missing = client.post("/auth/password-reset/request", json={"email": "unknown@example.com"})
+    assert real.status_code == missing.status_code == 202
+    assert real.json() == missing.json()
+    assert processed == ["student@example.com", "unknown@example.com"]
+
+
 def test_cookie_authenticated_mutation_rejects_foreign_origin() -> None:
     app = create_app(Settings(environment="test", cors_origins=["http://localhost:3000"]))
     with TestClient(app) as client:

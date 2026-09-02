@@ -9,11 +9,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vepna.account_security import deliver_security_notice
 from vepna.auth import verify_password
 from vepna.config import get_settings
 from vepna.db import db_session
@@ -24,6 +25,15 @@ from vepna.errors import (
     NotFoundError,
     VepnaError,
 )
+from vepna.mfa import (
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_recovery_codes,
+    generate_totp_secret,
+    provisioning_uri,
+    recovery_code_hash,
+    verify_totp,
+)
 from vepna.models import (
     AuditLog,
     AuthSession,
@@ -31,6 +41,8 @@ from vepna.models import (
     Membership,
     Organization,
     PlatformAuditEvent,
+    PlatformMfaFactor,
+    PlatformMfaRecoveryCode,
     PlatformUserControl,
     SchoolClass,
     TeacherClassAssignment,
@@ -50,6 +62,7 @@ PlatformAction = Literal[
     "DEACTIVATE_USER",
     "TERMINATE_MEMBERSHIP",
     "REQUEST_DELETION",
+    "REQUIRE_PASSWORD_RESET",
 ]
 _HIGH_RISK = {
     "BLOCK_USER",
@@ -57,6 +70,7 @@ _HIGH_RISK = {
     "TERMINATE_MEMBERSHIP",
     "REQUEST_DELETION",
     "REACTIVATE_USER",
+    "REQUIRE_PASSWORD_RESET",
 }
 _REASON_REQUIRED = _HIGH_RISK | {"SUSPEND_USER"}
 _MAX_BATCH_SIZE = 25
@@ -66,12 +80,52 @@ class PlatformAccessResponse(BaseModel):
     user_id: UUID
     elevated: bool
     elevated_until: datetime | None
-    mfa_status: Literal["NOT_YET_COMPLETE"] = "NOT_YET_COMPLETE"
+    mfa_status: Literal["DISABLED", "PENDING", "ENABLED"]
 
 
 class ElevateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     current_password: str = Field(min_length=1, max_length=1024)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=12)
+    recovery_code: str | None = Field(default=None, min_length=8, max_length=32)
+
+    @model_validator(mode="after")
+    def one_mfa_proof(self) -> "ElevateRequest":
+        if self.totp_code and self.recovery_code:
+            raise ValueError("provide either a TOTP code or a recovery code")
+        return self
+
+
+class MfaStatusResponse(BaseModel):
+    status: Literal["DISABLED", "PENDING", "ENABLED"]
+    pending_expires_at: datetime | None = None
+    enabled_at: datetime | None = None
+
+
+class MfaEnrollmentResponse(MfaStatusResponse):
+    secret: str
+    provisioning_uri: str
+
+
+class MfaProofRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    totp_code: str | None = Field(default=None, min_length=6, max_length=12)
+    recovery_code: str | None = Field(default=None, min_length=8, max_length=32)
+
+    @model_validator(mode="after")
+    def exactly_one_proof(self) -> "MfaProofRequest":
+        if bool(self.totp_code) == bool(self.recovery_code):
+            raise ValueError("exactly one MFA proof is required")
+        return self
+
+
+class MfaVerifyEnrollmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    totp_code: str = Field(min_length=6, max_length=12)
+
+
+class RecoveryCodesResponse(MfaStatusResponse):
+    recovery_codes: list[str]
 
 
 class MembershipSummary(BaseModel):
@@ -90,6 +144,7 @@ class PlatformUserResponse(BaseModel):
     suspended_until: datetime | None
     created_at: datetime
     active_session_count: int
+    must_change_password: bool
     memberships: list[MembershipSummary]
 
 
@@ -190,6 +245,7 @@ class ApplyActionsRequest(BaseModel):
             "BLOCK_USER",
             "DEACTIVATE_USER",
             "REQUEST_DELETION",
+            "REQUIRE_PASSWORD_RESET",
         }
         by_user: dict[UUID, set[str]] = {}
         for item in self.actions:
@@ -254,12 +310,58 @@ async def _session_elevation(session: AsyncSession, session_id: UUID) -> datetim
     )
 
 
+def _mfa_status(factor: PlatformMfaFactor | None) -> Literal["DISABLED", "PENDING", "ENABLED"]:
+    if factor is None:
+        return "DISABLED"
+    if factor.enabled_at is not None:
+        return "ENABLED"
+    return "PENDING"
+
+
+async def _consume_mfa_proof(
+    session: AsyncSession,
+    *,
+    factor: PlatformMfaFactor,
+    totp_code: str | None,
+    recovery_code: str | None,
+) -> bool:
+    if totp_code:
+        step = verify_totp(
+            secret=decrypt_totp_secret(factor.secret_ciphertext),
+            code=totp_code,
+            last_used_step=factor.last_used_step,
+        )
+        if step is None:
+            return False
+        factor.last_used_step = step
+        factor.updated_at = datetime.now(UTC)
+        return True
+    if recovery_code:
+        recovery = await session.scalar(
+            select(PlatformMfaRecoveryCode)
+            .where(
+                PlatformMfaRecoveryCode.user_id == factor.user_id,
+                PlatformMfaRecoveryCode.code_hash == recovery_code_hash(recovery_code),
+                PlatformMfaRecoveryCode.used_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if recovery is None:
+            return False
+        recovery.used_at = datetime.now(UTC)
+        return True
+    return False
+
+
 @router.get("/access", response_model=PlatformAccessResponse)
 async def platform_access(
     principal: CurrentPlatformPrincipal, response: Response
 ) -> PlatformAccessResponse:
     async with db_session(platform_operator_id=principal.user_id) as session:
         elevated_until = await _session_elevation(session, principal.session_id)
+        factor = await session.scalar(
+            select(PlatformMfaFactor).where(PlatformMfaFactor.user_id == principal.user_id)
+        )
         await _add_audit(
             session,
             actor_user_id=principal.user_id,
@@ -271,6 +373,7 @@ async def platform_access(
         user_id=principal.user_id,
         elevated=elevation_is_active(elevated_until),
         elevated_until=elevated_until,
+        mfa_status=_mfa_status(factor),
     )
 
 
@@ -286,6 +389,7 @@ async def elevate_platform_session(
     )
     failed = False
     elevated_until: datetime | None = None
+    mfa_status: Literal["DISABLED", "PENDING", "ENABLED"] = "DISABLED"
     async with db_session(
         principal.session.organization_id, platform_operator_id=principal.user_id
     ) as session:
@@ -296,11 +400,24 @@ async def elevate_platform_session(
                 AuthSession.revoked_at.is_(None),
             )
         )
-        if (
-            user is None
-            or auth_session is None
-            or not verify_password(user.password_hash, payload.current_password)
-        ):
+        factor = await session.scalar(
+            select(PlatformMfaFactor)
+            .where(PlatformMfaFactor.user_id == principal.user_id)
+            .with_for_update()
+        )
+        mfa_status = _mfa_status(factor)
+        password_valid = user is not None and verify_password(
+            user.password_hash, payload.current_password
+        )
+        mfa_valid = factor is None or factor.enabled_at is None
+        if password_valid and factor is not None and factor.enabled_at is not None:
+            mfa_valid = await _consume_mfa_proof(
+                session,
+                factor=factor,
+                totp_code=payload.totp_code,
+                recovery_code=payload.recovery_code,
+            )
+        if user is None or auth_session is None or not password_valid or not mfa_valid:
             failed = True
             await _add_audit(
                 session,
@@ -309,6 +426,7 @@ async def elevate_platform_session(
                 target_type="session",
                 target_id=str(principal.session_id),
                 success=False,
+                metadata={"mfa_required": mfa_status == "ENABLED"},
             )
         else:
             elevated_until = datetime.now(UTC) + timedelta(
@@ -330,7 +448,249 @@ async def elevate_platform_session(
         user_id=principal.user_id,
         elevated=True,
         elevated_until=elevated_until,
+        mfa_status=mfa_status,
     )
+
+
+async def _require_elevation(session: AsyncSession, session_id: UUID) -> None:
+    if not elevation_is_active(await _session_elevation(session, session_id)):
+        raise ForbiddenError("Tato akce vyžaduje nové ověření.")
+
+
+@router.get("/mfa", response_model=MfaStatusResponse)
+async def mfa_status(principal: CurrentPlatformPrincipal, response: Response) -> MfaStatusResponse:
+    async with db_session(platform_operator_id=principal.user_id) as session:
+        factor = await session.scalar(
+            select(PlatformMfaFactor).where(PlatformMfaFactor.user_id == principal.user_id)
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return MfaStatusResponse(
+        status=_mfa_status(factor),
+        pending_expires_at=factor.pending_expires_at if factor else None,
+        enabled_at=factor.enabled_at if factor else None,
+    )
+
+
+@router.post("/mfa/enrollment", response_model=MfaEnrollmentResponse)
+async def start_mfa_enrollment(
+    request: Request,
+    principal: CurrentPlatformPrincipal,
+    response: Response,
+) -> MfaEnrollmentResponse:
+    await enforce_sensitive_action_rate_limit(
+        request, scope="platform-mfa-enrollment", subject=str(principal.user_id)
+    )
+    settings = get_settings()
+    secret = generate_totp_secret()
+    expires_at = datetime.now(UTC) + timedelta(minutes=settings.mfa_pending_ttl_minutes)
+    async with db_session(platform_operator_id=principal.user_id) as session:
+        await _require_elevation(session, principal.session_id)
+        user = await session.scalar(select(User).where(User.id == principal.user_id))
+        if user is None:
+            raise NotFoundError()
+        factor = await session.scalar(
+            select(PlatformMfaFactor)
+            .where(PlatformMfaFactor.user_id == principal.user_id)
+            .with_for_update()
+        )
+        if factor is not None and factor.enabled_at is not None:
+            raise ConflictError("Platformové MFA je již zapnuté.")
+        await session.execute(
+            delete(PlatformMfaRecoveryCode).where(
+                PlatformMfaRecoveryCode.user_id == principal.user_id
+            )
+        )
+        if factor is None:
+            factor = PlatformMfaFactor(
+                user_id=principal.user_id,
+                secret_ciphertext=encrypt_totp_secret(secret),
+                pending_expires_at=expires_at,
+            )
+            session.add(factor)
+        else:
+            factor.secret_ciphertext = encrypt_totp_secret(secret)
+            factor.pending_expires_at = expires_at
+            factor.last_used_step = None
+            factor.updated_at = datetime.now(UTC)
+        await _add_audit(
+            session,
+            actor_user_id=principal.user_id,
+            action="platform.mfa_enrollment_started",
+            target_type="platform_operator",
+            target_id=str(principal.user_id),
+        )
+        uri = provisioning_uri(secret=secret, account_name=user.email)
+    response.headers["Cache-Control"] = "no-store"
+    return MfaEnrollmentResponse(
+        status="PENDING",
+        pending_expires_at=expires_at,
+        secret=secret,
+        provisioning_uri=uri,
+    )
+
+
+@router.post("/mfa/enrollment/verify", response_model=RecoveryCodesResponse)
+async def verify_mfa_enrollment(
+    payload: MfaVerifyEnrollmentRequest,
+    request: Request,
+    principal: CurrentPlatformPrincipal,
+    response: Response,
+) -> RecoveryCodesResponse:
+    await enforce_sensitive_action_rate_limit(
+        request, scope="platform-mfa-verify", subject=str(principal.user_id)
+    )
+    failed = False
+    recovery_codes: list[str] = []
+    now = datetime.now(UTC)
+    async with db_session(platform_operator_id=principal.user_id) as session:
+        await _require_elevation(session, principal.session_id)
+        factor = await session.scalar(
+            select(PlatformMfaFactor)
+            .where(PlatformMfaFactor.user_id == principal.user_id)
+            .with_for_update()
+        )
+        if (
+            factor is None
+            or factor.enabled_at is not None
+            or factor.pending_expires_at is None
+            or factor.pending_expires_at <= now
+        ):
+            failed = True
+        else:
+            step = verify_totp(
+                secret=decrypt_totp_secret(factor.secret_ciphertext),
+                code=payload.totp_code,
+                last_used_step=None,
+            )
+            if step is None:
+                failed = True
+            else:
+                recovery_codes = generate_recovery_codes()
+                factor.enabled_at = now
+                factor.pending_expires_at = None
+                factor.last_used_step = step
+                factor.updated_at = now
+                auth_session = await session.scalar(
+                    select(AuthSession).where(AuthSession.id == principal.session_id)
+                )
+                if auth_session is not None:
+                    auth_session.platform_elevated_until = None
+                session.add_all(
+                    [
+                        PlatformMfaRecoveryCode(
+                            user_id=principal.user_id,
+                            code_hash=recovery_code_hash(code),
+                        )
+                        for code in recovery_codes
+                    ]
+                )
+        await _add_audit(
+            session,
+            actor_user_id=principal.user_id,
+            action=("platform.mfa_enabled" if not failed else "platform.mfa_verification_failed"),
+            target_type="platform_operator",
+            target_id=str(principal.user_id),
+            success=not failed,
+        )
+    if failed:
+        raise AuthenticationError("Ověření se nezdařilo.")
+    response.headers["Cache-Control"] = "no-store"
+    return RecoveryCodesResponse(status="ENABLED", enabled_at=now, recovery_codes=recovery_codes)
+
+
+@router.post("/mfa/recovery-codes", response_model=RecoveryCodesResponse)
+async def regenerate_mfa_recovery_codes(
+    request: Request,
+    principal: CurrentPlatformPrincipal,
+    response: Response,
+) -> RecoveryCodesResponse:
+    await enforce_sensitive_action_rate_limit(
+        request, scope="platform-mfa-recovery", subject=str(principal.user_id)
+    )
+    recovery_codes = generate_recovery_codes()
+    async with db_session(platform_operator_id=principal.user_id) as session:
+        await _require_elevation(session, principal.session_id)
+        factor = await session.scalar(
+            select(PlatformMfaFactor).where(
+                PlatformMfaFactor.user_id == principal.user_id,
+                PlatformMfaFactor.enabled_at.is_not(None),
+            )
+        )
+        if factor is None:
+            raise ConflictError("Platformové MFA není zapnuté.")
+        await session.execute(
+            delete(PlatformMfaRecoveryCode).where(
+                PlatformMfaRecoveryCode.user_id == principal.user_id
+            )
+        )
+        session.add_all(
+            [
+                PlatformMfaRecoveryCode(
+                    user_id=principal.user_id, code_hash=recovery_code_hash(code)
+                )
+                for code in recovery_codes
+            ]
+        )
+        await _add_audit(
+            session,
+            actor_user_id=principal.user_id,
+            action="platform.mfa_recovery_regenerated",
+            target_type="platform_operator",
+            target_id=str(principal.user_id),
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return RecoveryCodesResponse(
+        status="ENABLED", enabled_at=factor.enabled_at, recovery_codes=recovery_codes
+    )
+
+
+@router.delete("/mfa", response_model=MfaStatusResponse)
+async def disable_mfa(
+    payload: MfaProofRequest,
+    request: Request,
+    principal: CurrentPlatformPrincipal,
+    response: Response,
+) -> MfaStatusResponse:
+    await enforce_sensitive_action_rate_limit(
+        request, scope="platform-mfa-disable", subject=str(principal.user_id)
+    )
+    failed = False
+    async with db_session(platform_operator_id=principal.user_id) as session:
+        await _require_elevation(session, principal.session_id)
+        factor = await session.scalar(
+            select(PlatformMfaFactor)
+            .where(
+                PlatformMfaFactor.user_id == principal.user_id,
+                PlatformMfaFactor.enabled_at.is_not(None),
+            )
+            .with_for_update()
+        )
+        if factor is None or not await _consume_mfa_proof(
+            session,
+            factor=factor,
+            totp_code=payload.totp_code,
+            recovery_code=payload.recovery_code,
+        ):
+            failed = True
+        else:
+            await session.delete(factor)
+            auth_session = await session.scalar(
+                select(AuthSession).where(AuthSession.id == principal.session_id)
+            )
+            if auth_session is not None:
+                auth_session.platform_elevated_until = None
+        await _add_audit(
+            session,
+            actor_user_id=principal.user_id,
+            action=("platform.mfa_disabled" if not failed else "platform.mfa_disable_failed"),
+            target_type="platform_operator",
+            target_id=str(principal.user_id),
+            success=not failed,
+        )
+    if failed:
+        raise AuthenticationError("Ověření se nezdařilo.")
+    response.headers["Cache-Control"] = "no-store"
+    return MfaStatusResponse(status="DISABLED")
 
 
 @router.get("/users", response_model=PlatformUserListResponse)
@@ -425,6 +785,7 @@ async def list_platform_users(
                 suspended_until=control.suspended_until if control else None,
                 created_at=user.created_at,
                 active_session_count=session_counts.get(user.id, 0),
+                must_change_password=user.must_change_password,
                 memberships=memberships[user.id],
             )
             for user, control in rows
@@ -670,6 +1031,11 @@ async def _apply_action(
         )
     elif item.action == "REVOKE_SESSIONS":
         revoked = await _revoke_sessions(session, user.id, now)
+    elif item.action == "REQUIRE_PASSWORD_RESET":
+        if user.must_change_password:
+            raise ConflictError("Účet již vyžaduje změnu hesla.")
+        user.must_change_password = True
+        revoked = await _revoke_sessions(session, user.id, now)
     elif item.action in {"BLOCK_USER", "DEACTIVATE_USER", "REQUEST_DELETION"}:
         if item.action == "BLOCK_USER":
             target_state: AccountState = "BLOCKED"
@@ -740,6 +1106,7 @@ async def apply_platform_actions(
     payload: ApplyActionsRequest,
     request: Request,
     principal: CurrentPlatformPrincipal,
+    background_tasks: BackgroundTasks,
 ) -> ApplyActionsResponse:
     await enforce_sensitive_action_rate_limit(
         request, scope="platform-actions", subject=str(principal.user_id)
@@ -747,6 +1114,7 @@ async def apply_platform_actions(
     now = datetime.now(UTC)
     revoked = 0
     elevation_denied = False
+    security_notices: list[tuple[str, str, str]] = []
     try:
         async with db_session(platform_operator_id=principal.user_id) as session:
             if any(item.action in _HIGH_RISK for item in payload.actions):
@@ -772,6 +1140,29 @@ async def apply_platform_actions(
                             item=item,
                             now=now,
                         )
+                        if item.action in {
+                            "BLOCK_USER",
+                            "DEACTIVATE_USER",
+                            "REQUIRE_PASSWORD_RESET",
+                        }:
+                            recipient = await session.scalar(
+                                select(User.email).where(User.id == item.target_user_id)
+                            )
+                            if recipient:
+                                heading = (
+                                    "Je vyžadována změna hesla"
+                                    if item.action == "REQUIRE_PASSWORD_RESET"
+                                    else "Stav účtu byl změněn"
+                                )
+                                security_notices.append(
+                                    (
+                                        recipient,
+                                        heading,
+                                        "Platformový operátor změnil bezpečnostní stav vašeho "
+                                        "účtu. Aktivní relace byly ukončeny. Pokud je tato změna "
+                                        "neočekávaná, kontaktujte správce školy.",
+                                    )
+                                )
             else:
                 for item in payload.actions:
                     revoked += await _apply_action(
@@ -796,4 +1187,11 @@ async def apply_platform_actions(
         raise
     if elevation_denied:
         raise ForbiddenError("Tato akce vyžaduje nové ověření heslem.")
+    for recipient, heading, body in security_notices:
+        background_tasks.add_task(
+            deliver_security_notice,
+            recipient=recipient,
+            heading=heading,
+            body=body,
+        )
     return ApplyActionsResponse(applied_count=len(payload.actions), revoked_session_count=revoked)

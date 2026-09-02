@@ -68,6 +68,11 @@ def test_production_accepts_explicit_secure_runtime_configuration() -> None:
         cors_origins=["https://app.example.test"],
         ai_provider="ollama",
         ai_enabled=False,
+        email_provider="smtp",
+        email_public_origin="https://app.example.test",
+        email_smtp_host="smtp.example.test",
+        email_smtp_starttls=True,
+        mfa_encryption_key="MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
     )
     validate_runtime_settings(settings)
 
@@ -85,6 +90,11 @@ def test_production_rejects_short_metrics_tokens_and_remote_plaintext_ai() -> No
         ),
         "cors_origins": ["https://app.example.test"],
         "ai_provider": "ollama",
+        "email_provider": "smtp",
+        "email_public_origin": "https://app.example.test",
+        "email_smtp_host": "smtp.example.test",
+        "email_smtp_starttls": True,
+        "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
     }
     with pytest.raises(ValueError, match="metrics token"):
         validate_runtime_settings(Settings(**base, metrics_token="too-short"))
@@ -104,6 +114,11 @@ def test_production_private_ollama_http_requires_explicit_acknowledgement() -> N
         "ai_enabled": True,
         "ai_provider": "ollama",
         "ai_base_url": "http://10.20.0.15:11434",
+        "email_provider": "smtp",
+        "email_public_origin": "https://app.example.test",
+        "email_smtp_host": "smtp.example.test",
+        "email_smtp_starttls": True,
+        "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
     }
     with pytest.raises(ValueError, match="ALLOW_INSECURE_PRIVATE_NETWORK"):
         validate_runtime_settings(Settings(**base))
