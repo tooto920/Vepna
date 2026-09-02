@@ -2,14 +2,18 @@
 
 Vepna's controlled-beta administration flow is organization-scoped and uses
 the existing `users` + `memberships` identity model. The current Alembic head
-is `0007_admin_member_lifecycle`.
+is `0009_account_recovery_mfa`.
 
 ## Lifecycle
 
-- **Provisioned** — the membership is enabled, but the user has not completed
-  activation. The API issues a random 256-bit one-time token, stores only its
-  SHA-256 digest, binds it to the organization and expires it after 48 hours by
-  default.
+- **Provisioned** — the membership is enabled, but an invitation has not yet
+  been accepted by the configured transport. The API issues a random 256-bit
+  one-time token, stores only its SHA-256 digest, binds it to the organization
+  and expires it after 48 hours by default.
+- **Invitation sent** — the configured transport accepted the message. This is
+  not a claim that the destination mailbox delivered or opened it.
+- **Invitation expired** — the latest unused invitation passed its expiry.
+- **Invitation revoked** — the latest unused invitation was explicitly revoked.
 - **Active** — the user and membership are active and the membership has an
   activation timestamp.
 - **Deactivated** — only the membership in the current organization is disabled.
@@ -24,17 +28,22 @@ clear existing class assignments, because permissions must be deliberately
 re-established for the new role. School-admin memberships, the current actor,
 organization identity and role authority cannot be altered through these APIs.
 
-## Provisioning and email status
+## Provisioning and invitation delivery
 
-The admin receives a one-time activation URL in a `Cache-Control: no-store`
-response. For a controlled local beta it must be delivered through a trusted
-school channel. The user chooses their own password; Vepna never returns or
-stores a plaintext password.
+The API sends the invitation through the vendor-neutral transactional-email
+boundary. Resend revokes every older outstanding token before issuing a new one;
+revoke makes the current link unusable. Production responses never expose raw
+tokens. A local-only preview can be enabled explicitly with
+`VEPNA_EMAIL_DEV_TOKEN_PREVIEW=true`; it is rejected as a production mechanism.
 
-**EMAIL INVITATIONS: NOT YET PRODUCTION READY.** There is no transactional email
-provider in this repository, and the application does not pretend to send mail.
-A future provider should consume a dedicated invitation-delivery boundary while
-the activation token remains server-generated, hashed, expiring and single-use.
+The activation link keeps the token in the URL fragment so it is not sent in
+the initial HTTP request, server access logs or Referrer headers. The browser
+extracts it and calls the activation API. The user chooses their own password;
+Vepna never creates, returns or emails a plaintext password.
+
+The application records only `PENDING`, `ACCEPTED` or `FAILED`. `ACCEPTED`
+means the configured SMTP transport accepted the message—not that it was
+delivered. See `docs/TRANSACTIONAL-EMAIL-AND-RECOVERY.md`.
 
 ## Authorization and limits
 
@@ -57,7 +66,8 @@ are rate-limited and revoke every other session in the current organization.
 Users can inspect safe session metadata, revoke a session, revoke other sessions
 or revoke all sessions. Raw tokens and hashes are never returned.
 
-Provisioning, activation issuance/completion, role changes, lifecycle changes,
+Provisioning, invitation acceptance/failure/revocation, activation completion,
+role changes, lifecycle changes,
 class assignment changes, session revocation, password changes and bounded bulk
 operations write append-only organization audit events without activation tokens
 or passwords.

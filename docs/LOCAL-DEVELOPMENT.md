@@ -29,7 +29,17 @@ must remain distinct; neither is exposed to the API container:
 ```dotenv
 VEPNA_DEV_SEED_PASSWORD=choose-a-local-password-of-your-own
 VEPNA_E2E_DEMO_PASSWORD=choose-a-local-password-of-your-own
+VEPNA_MFA_ENCRYPTION_KEY=generate-a-fernet-key-for-this-checkout
 ```
+
+Generate the MFA encryption key once and keep it only in the ignored `.env`:
+
+```powershell
+Set-Location apps/api
+.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Changing this key makes existing encrypted platform-TOTP factors unreadable.
 
 These are local credentials only. Never reuse or deploy them.
 The provided Redis URL uses `127.0.0.1` intentionally: on Windows, resolving
@@ -46,14 +56,18 @@ $env:VEPNA_DEV_SEED_PASSWORD = (Get-Content .env | Where-Object { $_ -like 'VEPN
 docker compose --env-file .env -f infra/compose/dev.yml run --rm -e VEPNA_ENVIRONMENT=dev -e VEPNA_DEV_SEED_PASSWORD migrate python scripts/seed_dev.py
 ```
 
-The migration service must complete successfully, then PostgreSQL, Redis, API
-and web should report healthy. Verify directly:
+The migration service must complete successfully, then PostgreSQL, Redis,
+Mailpit, API and web should report healthy. Verify directly:
 
 ```powershell
 Invoke-RestMethod http://localhost:8000/healthz
 Invoke-RestMethod http://localhost:8000/readyz
 Invoke-WebRequest http://localhost:3000 -UseBasicParsing
 ```
+
+Development transactional email is captured by Mailpit at
+[http://localhost:8025](http://localhost:8025). Mailpit is loopback-only and
+must never be treated as a production email provider.
 
 Open [http://localhost:3000/login](http://localhost:3000/login) and use school
 identifier `vepna-demo` with the password chosen above:
@@ -76,9 +90,10 @@ students, a teacher, a Python course, two lessons, two published assignments
 and one already reviewed example submission.
 
 The school-admin member area is available at `/admin`; personal profile,
-password and session management is at `/settings`. Provisioned accounts receive
-a one-time activation URL for controlled-beta handoff. Transactional email is
-not configured and no email is sent. See `docs/ADMIN-MEMBER-LIFECYCLE.md`.
+password and session management is at `/settings`. Invitations, activation and
+password-reset messages are sent to local Mailpit. See
+`docs/ADMIN-MEMBER-LIFECYCLE.md` and
+`docs/TRANSACTIONAL-EMAIL-AND-RECOVERY.md`.
 
 ## Optional local AI Tutor
 
@@ -129,7 +144,8 @@ $env:VEPNA_E2E_DEMO_PASSWORD = (Get-Content ..\..\.env | Where-Object { $_ -like
 npm run test:e2e
 ```
 
-The test performs the full admin → teacher → student → teacher review flow and
+The suite performs the full admin → teacher → student → teacher review flow,
+the Mailpit-backed invitation and password-recovery flows, platform MFA, and
 checks wrong-password, CSRF, HttpOnly cookie, role-escalation, guessed-object,
 logout and revoked-session boundaries without arbitrary sleeps.
 

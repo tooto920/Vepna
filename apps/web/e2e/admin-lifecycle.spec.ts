@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { actionUrl, waitForMail } from "./helpers/mailpit";
 
 const demoPassword = process.env.VEPNA_E2E_DEMO_PASSWORD;
 const apiBaseUrl = process.env.VEPNA_E2E_API_URL ?? "http://localhost:8000";
@@ -86,12 +87,18 @@ test.describe("real school-admin member lifecycle", () => {
     await page.getByLabel("Jméno a příjmení").fill(initialName);
     await page.getByLabel("E-mail", { exact: true }).fill(email);
     await page.getByLabel("Role", { exact: true }).first().selectOption("STUDENT");
+    const invitationStartedAt = Date.now() - 1_000;
     await page.getByRole("button", { name: "Bezpečně založit účet" }).click();
-    const activationUrl = await page.getByTestId("activation-url").textContent();
-    expect(activationUrl).toContain("/activate?org=vepna-demo&token=");
-    await expect(page.getByText("Čeká na aktivaci").last()).toBeVisible();
+    const invitation = await waitForMail({
+      recipient: email,
+      subject: "Pozvánka do Vepny — Vepna Demo Gymnázium",
+      createdAfter: invitationStartedAt,
+    });
+    const activationUrl = actionUrl(invitation, "/activate");
+    expect(activationUrl).toContain("/activate#org=vepna-demo&token=");
+    await expect(page.getByText("Pozvánka odeslána").last()).toBeVisible();
 
-    await page.goto(activationUrl ?? "");
+    await page.goto(activationUrl);
     await page.getByLabel("Nové heslo", { exact: true }).fill(memberPassword);
     await page.getByLabel("Nové heslo znovu").fill(memberPassword);
     await page.getByRole("button", { name: "Aktivovat účet" }).click();
@@ -141,6 +148,41 @@ test.describe("real school-admin member lifecycle", () => {
     await expect(memberRow).toContainText("Aktivní");
     await expect(memberRow.getByRole("button", { name: "Odebrat" })).toHaveCount(0);
 
+    await page.context().clearCookies();
+    await login(page, email, memberPassword);
+    const preResetState = await page.context().storageState();
+    await page.goto("/forgot-password");
+    await page.getByLabel("E-mail").fill(email);
+    const resetStartedAt = Date.now() - 1_000;
+    await page.getByRole("button", { name: "Poslat bezpečný odkaz" }).click();
+    await expect(page.getByRole("heading", { name: "Zkontrolujte e-mail" })).toBeVisible();
+    const resetMail = await waitForMail({
+      recipient: email,
+      subject: "Obnovení hesla ve Vepně",
+      createdAfter: resetStartedAt,
+    });
+    const resetUrl = actionUrl(resetMail, "/reset-password");
+    const resetPassword = `Reset-${suffix}-Secure!`;
+    await page.goto(resetUrl);
+    await page.getByLabel("Nové heslo", { exact: true }).fill(resetPassword);
+    await page.getByLabel("Nové heslo znovu").fill(resetPassword);
+    await page.getByRole("button", { name: "Změnit heslo" }).click();
+    await expect(page.getByRole("heading", { name: "Heslo je změněné" })).toBeVisible();
+
+    const preResetContext = await browser.newContext({ storageState: preResetState });
+    expect((await preResetContext.request.get(`${apiBaseUrl}/auth/me`)).status()).toBe(401);
+    await preResetContext.close();
+    await page.context().clearCookies();
+    await login(page, email, resetPassword);
+
+    await page.goto(resetUrl);
+    await page.getByLabel("Nové heslo", { exact: true }).fill(resetPassword);
+    await page.getByLabel("Nové heslo znovu").fill(resetPassword);
+    await page.getByRole("button", { name: "Změnit heslo" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "neplatný nebo vypršel" })).toBeVisible();
+
+    await page.context().clearCookies();
+    await login(page, "admin@demo.vepna.local", demoPassword ?? "");
     const audit = await page.request.get(`${apiBaseUrl}/admin/audit?limit=200`);
     expect(audit.status()).toBe(200);
     const actions = (await audit.json()) as Array<{ action: string; resource_id: string | null }>;

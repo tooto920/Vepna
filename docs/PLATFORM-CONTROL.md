@@ -34,10 +34,21 @@ window defaults to 10 minutes and is bounded to 5–30 minutes. Attempts are
 rate-limited through the existing Redis-backed sensitive-action limiter and
 success/failure is audited. Revoking the session immediately revokes elevation.
 
-**PLATFORM MFA: NOT YET COMPLETE.** No TOTP secret, recovery code or misleading
-MFA UI is generated. TOTP needs encrypted secret storage, recovery governance,
-operator enrollment/revocation and audited break-glass procedures as one
-complete future milestone.
+Platform operators can enroll interoperable TOTP only after fresh password
+re-authentication. Enrollment remains pending until a valid first code is
+proved. Secrets are encrypted with a Fernet key supplied through
+`VEPNA_MFA_ENCRYPTION_KEY`; the key and plaintext secret never enter audit logs.
+Accepted TOTP steps are persisted to prevent replay and tolerate only one clock
+step of drift.
+
+Enrollment creates ten random one-time recovery codes. Only hashes are stored;
+the plaintext values are shown once and are never emailed. Regeneration
+invalidates the previous set. Elevation or self-disable can use a current TOTP
+or one recovery code. Disabling MFA requires fresh elevated authorization and
+proof, then deletes the factor and all recovery codes. Cross-operator MFA reset
+is intentionally not implemented because a safe recovery hierarchy is not yet
+defined. Rotation of the encryption key requires a controlled decrypt/re-encrypt
+runbook before changing the environment value.
 
 ## Account-state semantics
 
@@ -61,9 +72,10 @@ legal-basis and anonymization policy for educational and audit records. The
 panel only creates `DELETION_PENDING` after typed target confirmation and
 step-up authentication.
 
-Force-password-reset is also not implemented. Vepna currently has no safe,
-production recovery delivery channel; the platform never creates or displays a
-replacement plaintext password.
+`REQUIRE_PASSWORD_RESET` marks an account for recovery, revokes its sessions and
+sends a best-effort security notice. A subsequent correct-password login creates
+no session and directs the user to the normal password-reset flow. The platform
+never creates or displays a replacement plaintext password.
 
 ## Pending changes and bulk safety
 

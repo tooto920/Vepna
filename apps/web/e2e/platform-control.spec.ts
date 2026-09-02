@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { totp } from "./helpers/totp";
 
 const password = process.env.VEPNA_E2E_DEMO_PASSWORD;
 const apiBaseUrl = process.env.VEPNA_E2E_API_URL ?? "http://localhost:8000";
@@ -91,5 +92,54 @@ test.describe("real platform control", () => {
     await expect(page.getByText("platform.action.reactivate_user").first()).toBeVisible();
     await studentContext.close();
     expect(runtimeErrors).toEqual([]);
+  });
+
+  test("operator enrolls TOTP, rejects replay, uses recovery and disables MFA", async ({ page }) => {
+    await login(page, "admin@demo.vepna.local");
+    await page.goto("/platform");
+    await page.getByRole("tab", { name: "MFA" }).click();
+
+    await page.getByLabel("Současné heslo").fill(password ?? "");
+    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
+    await page.getByRole("button", { name: "Zahájit bezpečné nastavení" }).click();
+    const secret = (await page.getByTestId("mfa-secret").textContent())?.trim();
+    expect(secret).toBeTruthy();
+    const enrollmentCode = totp(secret ?? "");
+    await page.getByLabel("První šestimístný kód").fill(enrollmentCode);
+    await page.getByRole("button", { name: "Ověřit a zapnout MFA" }).click();
+    const recoveryCodeItems = page.locator('[aria-label="Jednorázové recovery kódy"] code');
+    await expect(recoveryCodeItems).toHaveCount(10);
+    const recoveryCodes = await recoveryCodeItems.allTextContents();
+    await page.getByRole("button", { name: "Potvrzuji bezpečné uložení" }).click();
+
+    await page.getByLabel("Současné heslo").fill(password ?? "");
+    await page.getByLabel("TOTP nebo recovery kód").fill(enrollmentCode);
+    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+
+    await page.getByLabel("TOTP nebo recovery kód").fill(recoveryCodes[0]);
+    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
+    await expect(page.getByText("Totožnost byla znovu ověřena.")).toBeVisible();
+
+    const users = await page.request.get(
+      `${apiBaseUrl}/platform/users?q=${encodeURIComponent("teacher@demo.vepna.local")}&limit=10`,
+    );
+    expect(users.status()).toBe(200);
+    const teacher = ((await users.json()) as { items: Array<{ id: string; email: string }> }).items.find(
+      (item) => item.email === "teacher@demo.vepna.local",
+    );
+    expect(teacher).toBeTruthy();
+    const csrf = (await page.context().cookies()).find((cookie) => cookie.name === "vepna_csrf");
+    expect(csrf?.value).toBeTruthy();
+    const action = await page.request.post(`${apiBaseUrl}/platform/actions/apply`, {
+      headers: { Origin: "http://localhost:3000", "X-CSRF-Token": csrf?.value ?? "" },
+      data: { actions: [{ action: "REVOKE_SESSIONS", target_user_id: teacher?.id }] },
+    });
+    expect(action.status()).toBe(200);
+
+    await page.getByLabel("TOTP nebo recovery kód pro vypnutí").fill(recoveryCodes[1]);
+    await page.getByRole("button", { name: "Vypnout MFA" }).click();
+    await expect(page.getByText("Platformové MFA bylo vypnuto")).toBeVisible();
+    await expect(page.getByText("Vypnuté", { exact: true })).toBeVisible();
   });
 });

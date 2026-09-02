@@ -36,6 +36,22 @@ services:
       retries: 20
     networks: [vepna]
 
+  mailpit:
+    image: axllent/mailpit:v1.30.5
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_DATABASE: /data/mailpit.db
+    ports:
+      - "127.0.0.1:${MAILPIT_WEB_PORT:-8025}:8025"
+    volumes:
+      - vepna_mailpit_data:/data
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [vepna]
+
   migrate:
     build:
       context: ../../apps/api
@@ -71,10 +87,20 @@ services:
       VEPNA_SESSION_TOUCH_INTERVAL_SECONDS: ${VEPNA_SESSION_TOUCH_INTERVAL_SECONDS:-300}
       VEPNA_LOGIN_IP_LIMIT_PER_HOUR: ${VEPNA_LOGIN_IP_LIMIT_PER_HOUR:-20}
       VEPNA_LOGIN_ACCOUNT_LIMIT_PER_HOUR: ${VEPNA_LOGIN_ACCOUNT_LIMIT_PER_HOUR:-10}
+      VEPNA_EMAIL_PROVIDER: smtp
+      VEPNA_EMAIL_PUBLIC_ORIGIN: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+      VEPNA_EMAIL_FROM_ADDRESS: ${VEPNA_EMAIL_FROM_ADDRESS:-no-reply@vepna.local}
+      VEPNA_EMAIL_SMTP_HOST: mailpit
+      VEPNA_EMAIL_SMTP_PORT: 1025
+      VEPNA_EMAIL_SMTP_STARTTLS: "false"
+      VEPNA_EMAIL_DEV_TOKEN_PREVIEW: ${VEPNA_EMAIL_DEV_TOKEN_PREVIEW:-false}
+      VEPNA_MFA_ENCRYPTION_KEY: ${VEPNA_MFA_ENCRYPTION_KEY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
@@ -117,6 +143,7 @@ services:
 volumes:
   vepna_postgres_data:
   vepna_redis_data:
+  vepna_mailpit_data:
 
 networks:
   vepna:
