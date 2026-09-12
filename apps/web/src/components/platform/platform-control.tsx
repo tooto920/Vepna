@@ -2,21 +2,46 @@
 
 import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import {
+  browserSupportsWebAuthn,
+  startAuthentication,
+  startRegistration,
+} from "@simplewebauthn/browser";
+import type {
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+} from "@simplewebauthn/browser";
 import { Badge, Button, ErrorState, SkeletonCard, TextField, buttonStyles } from "@/components/ui";
 import { ApiClientError, apiClient } from "@/lib/api-client";
 import { PlatformMfaPanel } from "@/components/platform/platform-mfa-panel";
 import type {
   ApiPlatformAccess,
   ApiPlatformAuditEvent,
+  ApiPlatformCredential,
+  ApiPlatformEmail,
+  ApiPlatformInfrastructure,
+  ApiPlatformOverview,
   ApiPlatformOrganization,
   ApiPlatformSecuritySummary,
+  ApiPlatformSession,
   ApiPlatformUser,
   PlatformAccountState,
   PlatformActionType,
   PlatformPendingAction,
 } from "@/lib/api-client";
 
-type View = "overview" | "users" | "organizations" | "security" | "mfa" | "audit";
+type View =
+  | "overview"
+  | "users"
+  | "organizations"
+  | "ai"
+  | "infrastructure"
+  | "security"
+  | "email"
+  | "sessions"
+  | "audit"
+  | "devices"
+  | "access";
 const USER_PAGE_SIZE = 50;
 
 interface StagedAction extends PlatformPendingAction {
@@ -29,9 +54,14 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "overview", label: "Přehled" },
   { id: "users", label: "Uživatelé" },
   { id: "organizations", label: "Organizace" },
+  { id: "ai", label: "AI" },
+  { id: "infrastructure", label: "Infrastruktura" },
   { id: "security", label: "Bezpečnost" },
-  { id: "mfa", label: "MFA" },
+  { id: "email", label: "E-mail" },
+  { id: "sessions", label: "Sessions" },
   { id: "audit", label: "Audit" },
+  { id: "devices", label: "Autorizovaná zařízení" },
+  { id: "access", label: "Platform Access" },
 ];
 
 const STATE_LABELS: Record<PlatformAccountState, string> = {
@@ -89,6 +119,11 @@ export function PlatformControl() {
   const [organizations, setOrganizations] = useState<ApiPlatformOrganization[]>([]);
   const [security, setSecurity] = useState<ApiPlatformSecuritySummary | null>(null);
   const [audit, setAudit] = useState<ApiPlatformAuditEvent[]>([]);
+  const [overview, setOverview] = useState<ApiPlatformOverview | null>(null);
+  const [infrastructure, setInfrastructure] = useState<ApiPlatformInfrastructure | null>(null);
+  const [emailStatus, setEmailStatus] = useState<ApiPlatformEmail | null>(null);
+  const [sessions, setSessions] = useState<ApiPlatformSession[]>([]);
+  const [credentials, setCredentials] = useState<ApiPlatformCredential[]>([]);
   const [totalUsers, setTotalUsers] = useState(0);
   const [totalOrganizations, setTotalOrganizations] = useState(0);
   const [userOffset, setUserOffset] = useState(0);
@@ -107,13 +142,43 @@ export function PlatformControl() {
   const [reauthPassword, setReauthPassword] = useState("");
   const [reauthTotp, setReauthTotp] = useState("");
 
+  const clearOperationalData = useCallback(() => {
+    setUsers([]);
+    setOrganizations([]);
+    setSecurity(null);
+    setAudit([]);
+    setOverview(null);
+    setInfrastructure(null);
+    setEmailStatus(null);
+    setSessions([]);
+    setCredentials([]);
+    setTotalUsers(0);
+    setTotalOrganizations(0);
+    setSelected(null);
+    setPending([]);
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const verified = await apiClient.getPlatformAccess();
       setAccess(verified);
-      const [userResult, organizationResult, securityResult, auditResult] = await Promise.all([
+      if (!verified.elevated) {
+        clearOperationalData();
+        return;
+      }
+      const [
+        userResult,
+        organizationResult,
+        securityResult,
+        auditResult,
+        overviewResult,
+        infrastructureResult,
+        emailResult,
+        sessionResult,
+        credentialResult,
+      ] = await Promise.all([
         apiClient.getPlatformUsers({
           q: deferredSearch || undefined,
           status: status || undefined,
@@ -123,6 +188,11 @@ export function PlatformControl() {
         apiClient.getPlatformOrganizations(),
         apiClient.getPlatformSecurity(),
         apiClient.getPlatformAudit(),
+        apiClient.getPlatformOverview(),
+        apiClient.getPlatformInfrastructure(),
+        apiClient.getPlatformEmail(),
+        apiClient.getPlatformSessions(),
+        apiClient.getPlatformCredentials(),
       ]);
       setUsers(userResult.items);
       setTotalUsers(userResult.total);
@@ -130,6 +200,11 @@ export function PlatformControl() {
       setTotalOrganizations(organizationResult.total);
       setSecurity(securityResult);
       setAudit(auditResult);
+      setOverview(overviewResult);
+      setInfrastructure(infrastructureResult);
+      setEmailStatus(emailResult);
+      setSessions(sessionResult.items);
+      setCredentials(credentialResult);
       setSelected((current) =>
         current ? userResult.items.find((item) => item.id === current.id) ?? null : null,
       );
@@ -138,11 +213,37 @@ export function PlatformControl() {
     } finally {
       setLoading(false);
     }
-  }, [deferredSearch, status, userOffset]);
+  }, [clearOperationalData, deferredSearch, status, userOffset]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!access?.elevated || !access.elevated_until) return;
+    const remaining = new Date(access.elevated_until).getTime() - Date.now();
+    const lock = () => {
+      clearOperationalData();
+      setAccess((current) =>
+        current
+          ? {
+              ...current,
+              elevated: false,
+              elevated_until: null,
+              primary_verified: false,
+              primary_verified_until: null,
+              device_authorized: false,
+            }
+          : current,
+      );
+      setError("Platnost přístupu do Operations HQ vypršela. Vault byl uzamčen.");
+    };
+    const delay = Number.isFinite(remaining)
+      ? Math.min(Math.max(0, remaining), 2_147_483_647)
+      : 0;
+    const timer = window.setTimeout(lock, delay);
+    return () => window.clearTimeout(timer);
+  }, [access?.elevated, access?.elevated_until, clearOperationalData]);
 
   const pendingSummary = useMemo(() => {
     const counts = new Map<PlatformActionType, number>();
@@ -247,22 +348,34 @@ export function PlatformControl() {
     );
   }
 
+  if (!access.elevated) {
+    return (
+      <PlatformLock
+        access={access}
+        error={error}
+        onAccess={setAccess}
+        onUnlocked={() => void load()}
+      />
+    );
+  }
+
   return (
     <div className="min-h-[calc(100dvh-var(--header-height))] bg-ink-900 text-white">
       <div className="container-wide py-6 md:py-8">
         <header className="border-b border-white/15 pb-6">
           <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
             <div>
-              <p className="text-caption font-bold tracking-[0.18em] text-accent-200">PLATFORM CONTROL</p>
-              <h1 className="mt-3 text-h1 font-semibold">Řízení platformy Vepna</h1>
-              <p className="mt-2 max-w-2xl text-body-sm text-white/65">Interní provozní rozhraní. Každé oprávnění se ověřuje na serveru; změny se provedou až po výslovném použití dávky.</p>
+              <p className="text-caption font-bold tracking-[0.18em] text-accent-200">VE PNA OPERATIONS HQ</p>
+              <h1 className="mt-3 text-h1 font-semibold">Provozní centrum Vepny</h1>
+              <p className="mt-2 max-w-2xl text-body-sm text-white/65">Interní, minimálně privilegované rozhraní nad skutečnými provozními daty. Vzdělávací obsah ani soukromé AI konverzace nezobrazuje.</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={access.elevated ? "success" : "neutral"}>{access.elevated ? `Zvýšené oprávnění do ${formatTime(access.elevated_until)}` : "Standardní operátorská session"}</Badge>
-              <Link href="/learn" className={buttonStyles({ variant: "secondary" })}>Opustit konzoli</Link>
+              <Badge tone="success">Vault odemčen do {formatTime(access.elevated_until)}</Badge>
+              {access.development_access ? <Badge tone="warning">DEVELOPMENT ACCESS</Badge> : null}
+              <Link href="/settings" className={buttonStyles({ variant: "secondary" })}>Opustit konzoli</Link>
             </div>
           </div>
-          <nav aria-label="Sekce Platform Control" className="mt-6 overflow-x-auto">
+          <nav aria-label="Sekce Operations HQ" className="mt-6 overflow-x-auto">
             <div role="tablist" className="flex min-w-max gap-1">
               {VIEWS.map((item) => (
                 <button
@@ -288,16 +401,16 @@ export function PlatformControl() {
             <section aria-labelledby="overview-title">
               <h2 id="overview-title" className="text-h2 font-semibold">Provozní přehled</h2>
               <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <ControlMetric label="Uživatelé" value={totalUsers} detail="Stránkovaný globální adresář" />
-                <ControlMetric label="Organizace" value={totalOrganizations} detail="Skutečná tenant data" />
-                <ControlMetric label="Omezené účty" value={Object.values(security?.restricted_accounts ?? {}).reduce((sum, value) => sum + value, 0)} detail="Pozastavené, blokované a deaktivované" />
-                <ControlMetric label="Neúspěšná přihlášení / 24 h" value={security?.failed_logins_24h ?? 0} detail="Z tenant auditů" />
+                <ControlMetric label="Uživatelé" value={overview?.total_users ?? totalUsers} detail="Serverový agregát" />
+                <ControlMetric label="Aktivní organizace" value={overview?.active_organizations ?? totalOrganizations} detail={`z ${overview?.total_organizations ?? totalOrganizations} celkem`} />
+                <ControlMetric label="Aktivní sessions" value={overview?.active_sessions ?? 0} detail="Neodvolané a neexpirované" />
+                <ControlMetric label="Neúspěšná přihlášení / 24 h" value={overview?.failed_logins_24h ?? 0} detail="Z tenant auditů" />
               </div>
               <div className="mt-6 grid gap-5 lg:grid-cols-[1.4fr_1fr]">
                 <DarkPanel title="Bezpečnostní hranice">
                   <ul className="space-y-3 text-body-sm text-white/75">
                     <li>Platformový operátor je samostatný databázový grant, nikoli role školy.</li>
-                    <li>Vysoce rizikové akce vyžadují znovuzadání hesla, a při zapnutém MFA také čerstvý TOTP kód.</li>
+                    <li>Vstup vyžaduje nezávisle heslo, TOTP a kryptografický WebAuthn důkaz.</li>
                     <li>Omezení účtu okamžitě odvolá aktivní sessions a platí při každém requestu.</li>
                     <li>Databázové RLS zůstává aktivní; platformové cesty jsou úzce omezené.</li>
                   </ul>
@@ -337,9 +450,14 @@ export function PlatformControl() {
           ) : null}
 
           {view === "organizations" ? <OrganizationsView organizations={organizations} /> : null}
+          {view === "ai" ? <AiView infrastructure={infrastructure} /> : null}
+          {view === "infrastructure" ? <InfrastructureView infrastructure={infrastructure} /> : null}
           {view === "security" ? <SecurityView security={security} /> : null}
-          {view === "mfa" ? <PlatformMfaPanel access={access} onAccess={setAccess} /> : null}
+          {view === "email" ? <EmailView status={emailStatus} /> : null}
+          {view === "sessions" ? <SessionsView sessions={sessions} /> : null}
           {view === "audit" ? <AuditView events={audit} /> : null}
+          {view === "devices" ? <DevicesView credentials={credentials} onReload={() => void load()} /> : null}
+          {view === "access" ? <PlatformMfaPanel access={access} onAccess={setAccess} /> : null}
         </div>
       </div>
 
@@ -357,7 +475,275 @@ export function PlatformControl() {
   );
 }
 
-function ControlMetric({ label, value, detail }: { label: string; value: number; detail: string }) {
+function platformMfaProof(value: string): { totp_code: string } | { recovery_code: string } {
+  const normalized = value.trim();
+  return /^\d{6}$/.test(normalized)
+    ? { totp_code: normalized }
+    : { recovery_code: normalized };
+}
+
+function PlatformLock({
+  access,
+  error: initialError,
+  onAccess,
+  onUnlocked,
+}: {
+  access: ApiPlatformAccess;
+  error: string | null;
+  onAccess: (value: ApiPlatformAccess) => void;
+  onUnlocked: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [mfaProof, setMfaProof] = useState("");
+  const [deviceName, setDeviceName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(initialError ?? "");
+
+  async function verifyPrimary(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await apiClient.elevatePlatformSession({
+        current_password: password,
+        ...(access.mfa_status === "ENABLED" ? platformMfaProof(mfaProof) : {}),
+      });
+      const next = await apiClient.getPlatformAccess();
+      onAccess(next);
+      setPassword("");
+      setMfaProof("");
+      if (next.elevated) onUnlocked();
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function proveDevice() {
+    setBusy(true);
+    setError("");
+    try {
+      if (!browserSupportsWebAuthn()) {
+        throw new Error("Tento prohlížeč nepodporuje požadované WebAuthn ověření.");
+      }
+      if (access.credential_count === 0) {
+        if (!access.bootstrap_eligible) {
+          throw new Error("První zařízení musí nejprve povolit správce mimo webovou aplikaci.");
+        }
+        if (!deviceName.trim()) {
+          throw new Error("Pojmenujte toto autorizované zařízení.");
+        }
+        const result = await apiClient.getPlatformRegistrationOptions();
+        const credential = await startRegistration({
+          optionsJSON: result.options as unknown as PublicKeyCredentialCreationOptionsJSON,
+        });
+        await apiClient.verifyPlatformRegistration(deviceName.trim(), credential);
+      } else {
+        const result = await apiClient.getPlatformAuthenticationOptions();
+        const credential = await startAuthentication({
+          optionsJSON: result.options as unknown as PublicKeyCredentialRequestOptionsJSON,
+        });
+        await apiClient.verifyPlatformAuthentication(credential);
+      }
+      onUnlocked();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "WebAuthn ověření se nezdařilo.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="min-h-[calc(100dvh-var(--header-height))] bg-ink-900 text-white">
+      <div className="container-page py-12 md:py-20">
+        <p className="text-caption font-bold tracking-[0.18em] text-accent-200">
+          VE PNA OPERATIONS HQ
+        </p>
+        <h1 className="mt-3 max-w-2xl text-h1 font-semibold">Platformový vault je uzamčený</h1>
+        <p className="mt-4 max-w-2xl text-body text-white/65">
+          Běžná session nestačí. Přístup vyžaduje čerstvé heslo, platformové MFA a
+          kryptografický důkaz autorizovaným passkey. Provozní data se před dokončením
+          tohoto řetězce nenačítají.
+        </p>
+        {access.development_access ? (
+          <p role="status" className="mt-5 rounded-sm border border-warning/60 bg-warning-text/30 p-3 text-body-sm">
+            DEVELOPMENT ACCESS je explicitně zapnutý. Nahrazuje pouze passkey důkaz a
+            produkční konfigurace s tímto režimem odmítne nastartovat.
+          </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="mt-5 rounded-sm border border-danger bg-danger-text/35 p-3 text-body-sm">
+            {error}
+          </p>
+        ) : null}
+
+        {!access.primary_verified ? (
+          <form onSubmit={(event) => void verifyPrimary(event)} className="mt-8 max-w-xl space-y-4 rounded-md border border-white/15 bg-white/[0.04] p-5">
+            <h2 className="text-h3 font-semibold">1. Potvrďte primární identitu</h2>
+            <TextField className="[&_label]:text-white/80" label="Současné heslo" type="password" autoComplete="current-password" value={password} required onChange={(event) => setPassword(event.target.value)} />
+            {access.mfa_status === "ENABLED" ? (
+              <TextField className="[&_label]:text-white/80" label="TOTP nebo recovery kód" autoComplete="one-time-code" minLength={6} maxLength={20} value={mfaProof} required onChange={(event) => setMfaProof(event.target.value)} />
+            ) : null}
+            <Button type="submit" loading={busy}>Ověřit heslo{access.mfa_status === "ENABLED" ? " a MFA" : ""}</Button>
+          </form>
+        ) : null}
+
+        {access.primary_verified && access.mfa_status !== "ENABLED" ? (
+          <div className="mt-8">
+            <PlatformMfaPanel access={access} onAccess={onAccess} />
+          </div>
+        ) : null}
+
+        {access.primary_verified && access.mfa_status === "ENABLED" && !access.development_access ? (
+          <section aria-labelledby="device-proof-title" className="mt-8 max-w-xl rounded-md border border-white/15 bg-white/[0.04] p-5">
+            <h2 id="device-proof-title" className="text-h3 font-semibold">
+              2. Ověřte autorizované zařízení
+            </h2>
+            <p className="mt-2 text-body-sm text-white/65">
+              Tento passkey autorizuje pouze vstup do Vepna Operations HQ. Soukromý klíč
+              zůstává ve vašem autentizátoru.
+            </p>
+            {access.credential_count === 0 ? (
+              <TextField className="mt-4 [&_label]:text-white/80" label="Název zařízení" hint="Např. Lukáš — pracovní notebook" value={deviceName} maxLength={100} required onChange={(event) => setDeviceName(event.target.value)} />
+            ) : null}
+            <Button className="mt-4" loading={busy} onClick={() => void proveDevice()}>
+              {access.credential_count === 0 ? "Zaregistrovat první passkey" : "Odemknout pomocí passkey"}
+            </Button>
+            {access.credential_count === 0 && !access.bootstrap_eligible ? (
+              <p className="mt-3 text-caption text-warning-bg">
+                Bootstrap není autorizován. Použijte dokumentovaný jednorázový lokální postup.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+
+        <Link href="/settings" className={buttonStyles({ variant: "secondary", className: "mt-8" })}>
+          Zpět do aplikace
+        </Link>
+      </div>
+    </main>
+  );
+}
+
+function AiView({ infrastructure }: { infrastructure: ApiPlatformInfrastructure | null }) {
+  const ai = infrastructure?.ai ?? {};
+  return (
+    <section aria-labelledby="ai-operations-title">
+      <h2 id="ai-operations-title" className="text-h2 font-semibold">AI provoz</h2>
+      <p className="mt-2 text-body-sm text-white/60">Pouze stav provideru a modelu. Prompty, odpovědi ani studentské konverzace se zde nezobrazují.</p>
+      <div className="mt-5 grid gap-4 md:grid-cols-3">
+        <ControlMetric label="Stav" value={String(ai.state ?? "NOT_AVAILABLE")} detail={String(ai.message ?? "Není ověřeno")} />
+        <ControlMetric label="Provider" value={String(ai.provider ?? "NOT_CONFIGURED")} detail="Serverová konfigurace" />
+        <ControlMetric label="Model" value={String(ai.model ?? "NOT_CONFIGURED")} detail={ai.model_available === true ? "Dostupný" : "Neověřený nebo nedostupný"} />
+      </div>
+    </section>
+  );
+}
+
+function InfrastructureView({ infrastructure }: { infrastructure: ApiPlatformInfrastructure | null }) {
+  const services = infrastructure
+    ? [
+        ["API", infrastructure.api],
+        ["Web", infrastructure.web],
+        ["PostgreSQL", infrastructure.database],
+        ["Redis", infrastructure.redis],
+        ["E-mail", infrastructure.email],
+      ] as const
+    : [];
+  return (
+    <section aria-labelledby="infra-title">
+      <h2 id="infra-title" className="text-h2 font-semibold">Infrastruktura</h2>
+      <p className="mt-2 text-body-sm text-white/60">Minimalizované aplikační health signály. Prohlížeč se nikdy nepřipojuje k databázi, Redis ani Docker socketu.</p>
+      <dl className="mt-5 divide-y divide-white/10 rounded-md border border-white/15">
+        {services.map(([name, state]) => (
+          <div key={name} className="grid gap-1 p-4 sm:grid-cols-[10rem_10rem_1fr]">
+            <dt className="font-semibold">{name}</dt><dd><Badge tone={state.state === "AVAILABLE" || state.state === "CONFIGURED" ? "success" : "neutral"}>{state.state}</Badge></dd><dd className="text-body-sm text-white/60">{state.detail}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function EmailView({ status }: { status: ApiPlatformEmail | null }) {
+  return (
+    <section aria-labelledby="email-title">
+      <h2 id="email-title" className="text-h2 font-semibold">E-mail</h2>
+      <p className="mt-2 text-body-sm text-white/60">Stav známý aplikaci; přijetí SMTP transportem není důkaz doručení do schránky.</p>
+      <div className="mt-5 grid gap-4 sm:grid-cols-3">
+        <ControlMetric label="Provider" value={status?.provider ?? "NOT_CONFIGURED"} detail={status?.environment_label ?? "NOT_AVAILABLE"} />
+        <ControlMetric label="Přijato / 24 h" value={status?.accepted_attempts_24h ?? 0} detail="Aplikační pokusy" />
+        <ControlMetric label="Selhalo / 24 h" value={status?.failed_attempts_24h ?? 0} detail="Aplikační pokusy" />
+      </div>
+    </section>
+  );
+}
+
+function SessionsView({ sessions }: { sessions: ApiPlatformSession[] }) {
+  return (
+    <section aria-labelledby="sessions-title">
+      <h2 id="sessions-title" className="text-h2 font-semibold">Sessions</h2>
+      <p className="mt-2 text-body-sm text-white/60">Bez tokenů, hashů a CSRF materiálu. Nejvýše 30 nejnovějších záznamů.</p>
+      <div className="mt-5 overflow-x-auto rounded-md border border-white/15">
+        <table className="w-full min-w-[760px] text-left text-body-sm">
+          <thead className="bg-white/5 text-caption uppercase tracking-wide text-white/55"><tr><th className="px-4 py-3">Uživatel</th><th className="px-4 py-3">Kontext</th><th className="px-4 py-3">Naposledy</th><th className="px-4 py-3">Stav</th></tr></thead>
+          <tbody className="divide-y divide-white/10">{sessions.map((session) => <tr key={session.id}><td className="px-4 py-4"><span className="font-medium">{session.user_email}</span>{session.current ? <span className="ml-2 text-caption">Tato session</span> : null}</td><td className="px-4 py-4">{session.organization_name ?? "Platform-only"}</td><td className="px-4 py-4">{formatTime(session.last_seen_at)}</td><td className="px-4 py-4"><Badge tone={session.revoked_at ? "danger" : "success"}>{session.revoked_at ? "Odvolaná" : "Aktivní"}</Badge></td></tr>)}</tbody>
+        </table>
+        {!sessions.length ? <p className="p-8 text-center text-white/60">Žádné sessions.</p> : null}
+      </div>
+    </section>
+  );
+}
+
+function DevicesView({ credentials, onReload }: { credentials: ApiPlatformCredential[]; onReload: () => void }) {
+  const [newName, setNewName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function addDevice() {
+    setBusy(true); setError("");
+    try {
+      if (!browserSupportsWebAuthn()) throw new Error("WebAuthn není v tomto prohlížeči dostupné.");
+      if (!newName.trim()) throw new Error("Pojmenujte nové zařízení.");
+      const result = await apiClient.getPlatformRegistrationOptions();
+      const credential = await startRegistration({ optionsJSON: result.options as unknown as PublicKeyCredentialCreationOptionsJSON });
+      await apiClient.verifyPlatformRegistration(newName.trim(), credential);
+      setNewName(""); onReload();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Registrace selhala."); }
+    finally { setBusy(false); }
+  }
+
+  async function revokeOthers() {
+    setBusy(true); setError("");
+    try { await apiClient.revokeOtherPlatformCredentials(); onReload(); }
+    catch (reason) { setError(message(reason)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section aria-labelledby="devices-title">
+      <h2 id="devices-title" className="text-h2 font-semibold">Autorizovaná zařízení / passkeys</h2>
+      <p className="mt-2 text-body-sm text-white/60">Soukromé klíče zařízení nikdy neopouštějí autentizátor. Odvolání současného passkey vault okamžitě uzamkne.</p>
+      {error ? <p role="alert" className="mt-4 rounded-sm border border-danger p-3">{error}</p> : null}
+      <div className="mt-5 max-w-xl rounded-md border border-white/15 p-4">
+        <TextField className="[&_label]:text-white/80" label="Název nového passkey" value={newName} maxLength={100} onChange={(event) => setNewName(event.target.value)} />
+        <Button className="mt-3" loading={busy} onClick={() => void addDevice()}>Přidat passkey</Button>
+      </div>
+      <ul className="mt-5 space-y-3">{credentials.map((credential) => <DeviceRow key={credential.id} credential={credential} busy={busy} setBusy={setBusy} onError={setError} onReload={onReload} />)}</ul>
+      <Button className="mt-5" variant="danger" disabled={busy || credentials.filter((item) => !item.revoked_at).length < 2} onClick={() => void revokeOthers()}>Odvolat všechny ostatní passkeys</Button>
+    </section>
+  );
+}
+
+function DeviceRow({ credential, busy, setBusy, onError, onReload }: { credential: ApiPlatformCredential; busy: boolean; setBusy: (value: boolean) => void; onError: (value: string) => void; onReload: () => void }) {
+  const [name, setName] = useState(credential.name);
+  async function rename() { setBusy(true); onError(""); try { await apiClient.renamePlatformCredential(credential.id, name); onReload(); } catch (reason) { onError(message(reason)); } finally { setBusy(false); } }
+  async function revoke() { setBusy(true); onError(""); try { await apiClient.revokePlatformCredential(credential.id); onReload(); } catch (reason) { onError(message(reason)); } finally { setBusy(false); } }
+  return <li className="rounded-md border border-white/15 p-4"><div className="flex flex-col gap-3 lg:flex-row lg:items-end"><TextField className="flex-1 [&_label]:text-white/80" label={`Název passkey, vytvořen ${formatTime(credential.created_at)}`} value={name} maxLength={100} disabled={Boolean(credential.revoked_at)} onChange={(event) => setName(event.target.value)} /><div className="flex flex-wrap gap-2"><Button size="sm" variant="secondary" disabled={busy || Boolean(credential.revoked_at) || name.trim() === credential.name} onClick={() => void rename()}>Přejmenovat</Button><Button size="sm" variant="danger" disabled={busy || Boolean(credential.revoked_at)} onClick={() => void revoke()}>Odvolat</Button></div></div><p className="mt-2 text-caption text-white/55">{credential.current ? "Aktuální passkey · " : ""}{credential.device_type} · naposledy {formatTime(credential.last_used_at)} · {credential.revoked_at ? `odvolán ${formatTime(credential.revoked_at)}` : "aktivní"}</p></li>;
+}
+
+function ControlMetric({ label, value, detail }: { label: string; value: number | string; detail: string }) {
   return <div className="rounded-md border border-white/15 bg-white/[0.04] p-5"><p className="text-caption uppercase tracking-wide text-white/50">{label}</p><p className="mt-3 font-mono text-h1 font-semibold tnum">{value}</p><p className="mt-2 text-caption text-white/50">{detail}</p></div>;
 }
 

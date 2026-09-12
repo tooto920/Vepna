@@ -26,6 +26,7 @@ function message(error: unknown): string {
 export function AccountSettings() {
   const router = useRouter();
   const [account, setAccount] = useState<ApiAccount | null>(null);
+  const [platformOperator, setPlatformOperator] = useState(false);
   const [sessions, setSessions] = useState<ApiSession[]>([]);
   const [displayName, setDisplayName] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -41,11 +42,13 @@ export function AccountSettings() {
     setLoading(true);
     setError(null);
     try {
-      const [nextAccount, nextSessions] = await Promise.all([
+      const [actor, nextAccount, nextSessions] = await Promise.all([
+        apiClient.getMe(),
         apiClient.getAccount(),
         apiClient.getSessions(),
       ]);
       setAccount(nextAccount);
+      setPlatformOperator(actor.platform_operator);
       setDisplayName(nextAccount.display_name);
       setSessions(nextSessions);
     } catch (requestError) {
@@ -124,8 +127,8 @@ export function AccountSettings() {
 
   return (
     <div className="container-page py-8 md:py-12">
-      <WorkspaceNav active="settings" role={account.role} />
-      <header className="py-8"><p className="section-kicker">Osobní a bezpečnostní nastavení</p><h1 className="mt-3 text-h1 font-semibold">Můj účet</h1><p className="mt-2 text-body text-ink-600">Role a členství spravuje škola; zde měníte pouze svůj profil, heslo a sessions.</p></header>
+      <WorkspaceNav active="settings" role={account.role} platformOperator={platformOperator} />
+      <header className="py-8"><p className="section-kicker">Osobní a bezpečnostní nastavení</p><h1 className="mt-3 text-h1 font-semibold">Můj účet</h1><p className="mt-2 text-body text-ink-600">{account.role ? "Role a členství spravuje škola; zde měníte pouze svůj profil, heslo a sessions." : "Zde bezpečně spravujete profil, heslo a platformové sessions nezávislého operátorského účtu."}</p></header>
       <p aria-live="polite" className="sr-only">{announcement}</p>
       {announcement ? <div role="status" className="mb-5 rounded-sm border border-success bg-success-bg px-4 py-3 text-success-text">{announcement}</div> : null}
       {error ? <div role="alert" className="mb-5 rounded-sm border border-danger bg-danger-bg px-4 py-3 text-danger-text">{error}</div> : null}

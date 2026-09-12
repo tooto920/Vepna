@@ -32,6 +32,12 @@ describe("PlatformMfaPanel", () => {
           elevated: true,
           elevated_until: "2026-09-01T12:10:00Z",
           mfa_status: "DISABLED",
+          primary_verified: true,
+          primary_verified_until: "2026-09-01T12:10:00Z",
+          credential_count: 0,
+          bootstrap_eligible: true,
+          device_authorized: false,
+          development_access: false,
         }}
         onAccess={onAccess}
       />,
@@ -43,6 +49,16 @@ describe("PlatformMfaPanel", () => {
     expect(verify).toHaveBeenCalledWith("123456");
     expect(await screen.findByText("AAAA-BBBB-CCCC")).toBeInTheDocument();
     expect(screen.getByText(/zobrazují právě jednou/)).toBeInTheDocument();
+    expect(onAccess).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Potvrzuji bezpečné uložení" }));
+    expect(onAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        elevated: false,
+        elevated_until: null,
+        mfa_status: "ENABLED",
+      }),
+    );
   });
 
   it("accepts a one-time recovery code for elevated access", async () => {
@@ -56,6 +72,12 @@ describe("PlatformMfaPanel", () => {
       elevated: true,
       elevated_until: "2026-09-01T12:10:00Z",
       mfa_status: "ENABLED",
+      primary_verified: true,
+      primary_verified_until: "2026-09-01T12:10:00Z",
+      credential_count: 1,
+      bootstrap_eligible: false,
+      device_authorized: false,
+      development_access: false,
     });
     render(
       <PlatformMfaPanel
@@ -64,6 +86,12 @@ describe("PlatformMfaPanel", () => {
           elevated: false,
           elevated_until: null,
           mfa_status: "ENABLED",
+          primary_verified: false,
+          primary_verified_until: null,
+          credential_count: 1,
+          bootstrap_eligible: false,
+          device_authorized: false,
+          development_access: false,
         }}
         onAccess={vi.fn()}
       />,

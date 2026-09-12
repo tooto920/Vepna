@@ -89,18 +89,22 @@ export function PlatformMfaPanel({
       setEnrollment(null);
       setVerificationCode("");
       setRecoveryCodes(next.recovery_codes);
-      onAccess({
-        ...access,
-        elevated: false,
-        elevated_until: null,
-        mfa_status: "ENABLED",
-      });
       setAnnouncement("MFA je zapnuté. Recovery kódy se zobrazují právě jednou.");
     } catch (reason) {
       setError(message(reason));
     } finally {
       setBusy(false);
     }
+  }
+
+  function confirmRecoveryCodes() {
+    setRecoveryCodes([]);
+    onAccess({
+      ...access,
+      elevated: false,
+      elevated_until: null,
+      mfa_status: "ENABLED",
+    });
   }
 
   async function regenerate() {
@@ -148,7 +152,7 @@ export function PlatformMfaPanel({
       {announcement ? <p role="status" className="mt-4 rounded-sm border border-success/50 bg-success-text/35 p-3 text-body-sm">{announcement}</p> : null}
       {error ? <p role="alert" className="mt-4 rounded-sm border border-danger bg-danger-text/35 p-3 text-body-sm">{error}</p> : null}
 
-      {!access.elevated ? (
+      {!access.primary_verified ? (
         <Card className="mt-5 text-ink-900">
           <h3 className="text-h3 font-semibold">Nejprve znovu ověřte totožnost</h3>
           <form onSubmit={(event) => void elevate(event)} className="mt-4 space-y-4">
@@ -159,7 +163,7 @@ export function PlatformMfaPanel({
         </Card>
       ) : null}
 
-      {access.elevated && status?.status === "DISABLED" ? (
+      {access.primary_verified && status?.status === "DISABLED" ? (
         <Card className="mt-5 text-ink-900">
           <h3 className="text-h3 font-semibold">Zapnout TOTP</h3>
           <p className="mt-2 text-body-sm text-ink-600">Tajný klíč se po dokončení enrollmentu už nezobrazí. Server ho ukládá šifrovaně.</p>
@@ -167,7 +171,7 @@ export function PlatformMfaPanel({
         </Card>
       ) : null}
 
-      {access.elevated && status?.status === "PENDING" && enrollment ? (
+      {access.primary_verified && status?.status === "PENDING" && enrollment ? (
         <Card className="mt-5 text-ink-900">
           <h3 className="text-h3 font-semibold">Přidejte Vepnu do autentizační aplikace</h3>
           <p className="mt-2 text-body-sm text-ink-600">Pokud nepoužíváte QR import, zadejte ručně tento jednorázově zobrazený klíč:</p>
@@ -187,7 +191,7 @@ export function PlatformMfaPanel({
           <ul className="mt-4 grid gap-2 sm:grid-cols-2" aria-label="Jednorázové recovery kódy">
             {recoveryCodes.map((code) => <li key={code}><code className="font-mono">{code}</code></li>)}
           </ul>
-          <Button variant="secondary" className="mt-4" onClick={() => setRecoveryCodes([])}>Potvrzuji bezpečné uložení</Button>
+          <Button variant="secondary" className="mt-4" onClick={confirmRecoveryCodes}>Potvrzuji bezpečné uložení</Button>
         </Card>
       ) : null}
 

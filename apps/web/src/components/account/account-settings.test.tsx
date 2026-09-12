@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 const { apiClientMock } = vi.hoisted(() => ({
   apiClientMock: {
+    getMe: vi.fn(),
     getAccount: vi.fn(),
     getSessions: vi.fn(),
     updateAccount: vi.fn(),
@@ -26,6 +27,12 @@ import { AccountSettings } from "@/components/account/account-settings";
 describe("AccountSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiClientMock.getMe.mockResolvedValue({
+      user_id: "user-1",
+      organization_id: "org-1",
+      role: "STUDENT",
+      platform_operator: false,
+    });
     apiClientMock.getAccount.mockResolvedValue({ user_id: "user-1", email: "student@example.test", display_name: "Eliška", role: "STUDENT" });
     apiClientMock.getSessions.mockResolvedValue([{ id: "session-1", created_at: "2026-01-01T00:00:00Z", last_seen_at: "2026-09-01T09:00:00Z", expires_at: "2026-09-01T21:00:00Z", current: true, user_agent: "Firefox" }]);
     apiClientMock.updateAccount.mockResolvedValue({ user_id: "user-1", email: "student@example.test", display_name: "Eliška Novotná", role: "STUDENT" });

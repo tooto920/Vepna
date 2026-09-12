@@ -4,9 +4,10 @@ export type ApiRole = "STUDENT" | "TEACHER" | "SCHOOL_ADMIN" | "PLATFORM_ADMIN";
 
 export interface ApiActor {
   user_id: string;
-  organization_id: string;
-  role: ApiRole;
+  organization_id: string | null;
+  role: ApiRole | null;
   expires_at: string | null;
+  platform_operator: boolean;
 }
 
 export interface ApiOrganization {
@@ -85,7 +86,7 @@ export interface ApiAccount {
   user_id: string;
   email: string;
   display_name: string;
-  role: ApiRole;
+  role: ApiRole | null;
 }
 
 export interface ApiSession {
@@ -309,6 +310,12 @@ export interface ApiPlatformAccess {
   elevated: boolean;
   elevated_until: string | null;
   mfa_status: PlatformMfaStatus;
+  primary_verified: boolean;
+  primary_verified_until: string | null;
+  credential_count: number;
+  bootstrap_eligible: boolean;
+  device_authorized: boolean;
+  development_access: boolean;
 }
 
 export interface ApiPlatformMfaStatus {
@@ -387,6 +394,69 @@ export interface ApiPlatformSecuritySummary {
   restricted_accounts: Record<string, number>;
   failed_logins_24h: number;
   recent_platform_failures: number;
+}
+
+export interface ApiPlatformOverview {
+  total_organizations: number;
+  active_organizations: number;
+  total_users: number;
+  active_memberships: number;
+  active_sessions: number;
+  restricted_accounts: number;
+  failed_logins_24h: number;
+  recent_actions: { action: string; success: boolean; created_at: string }[];
+}
+
+export interface ApiPlatformInfrastructure {
+  environment: string;
+  api: { state: string; detail: string };
+  web: { state: string; detail: string };
+  database: { state: string; detail: string };
+  redis: { state: string; detail: string };
+  ai: Record<string, unknown>;
+  email: { state: string; detail: string };
+}
+
+export interface ApiPlatformEmail {
+  configured: boolean;
+  provider: string;
+  environment_label: string;
+  accepted_attempts_24h: number;
+  failed_attempts_24h: number;
+  delivery_semantics: string;
+}
+
+export interface ApiPlatformSession {
+  id: string;
+  user_id: string;
+  user_email: string;
+  organization_id: string | null;
+  organization_name: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  user_agent: string | null;
+  current: boolean;
+}
+
+export interface ApiPlatformSessionList {
+  items: ApiPlatformSession[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ApiPlatformCredential {
+  id: string;
+  name: string;
+  device_type: string;
+  backed_up: boolean;
+  transports: string[];
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  current: boolean;
 }
 
 export interface PlatformPendingAction {
@@ -626,7 +696,7 @@ function processTutorFrame(frame: string, callbacks: TutorStreamCallbacks): void
 
 export const apiClient = {
   getMe: () => request<ApiActor>("/auth/me"),
-  login: (input: { email: string; password: string; organization_slug: string }) =>
+  login: (input: { email: string; password: string; organization_slug: string | null }) =>
     request<ApiActor>("/auth/login", { method: "POST", body: JSON.stringify(input) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   activateMember: (input: { organization_slug: string; token: string; password: string }) =>
@@ -844,6 +914,49 @@ export const apiClient = {
   markAllNotificationsRead: () =>
     request<void>("/notifications/read-all", { method: "POST" }),
   getPlatformAccess: () => request<ApiPlatformAccess>("/platform/access"),
+  getPlatformOverview: () => request<ApiPlatformOverview>("/platform/overview"),
+  getPlatformInfrastructure: () =>
+    request<ApiPlatformInfrastructure>("/platform/infrastructure"),
+  getPlatformEmail: () => request<ApiPlatformEmail>("/platform/email"),
+  getPlatformSessions: (q?: string, limit = 30, offset = 0) =>
+    request<ApiPlatformSessionList>(
+      `/platform/sessions${queryString({ q, limit, offset })}`,
+    ),
+  getPlatformCredentials: () =>
+    request<ApiPlatformCredential[]>("/platform/credentials"),
+  getPlatformRegistrationOptions: () =>
+    request<{ options: Record<string, unknown> }>("/platform/credentials/registration/options", {
+      method: "POST",
+    }),
+  verifyPlatformRegistration: (name: string, credential: unknown) =>
+    request<ApiPlatformCredential>("/platform/credentials/registration/verify", {
+      method: "POST",
+      body: JSON.stringify({ name, credential }),
+    }),
+  getPlatformAuthenticationOptions: () =>
+    request<{ options: Record<string, unknown> }>(
+      "/platform/credentials/authentication/options",
+      { method: "POST" },
+    ),
+  verifyPlatformAuthentication: (credential: unknown) =>
+    request<ApiPlatformCredential>("/platform/credentials/authentication/verify", {
+      method: "POST",
+      body: JSON.stringify({ credential }),
+    }),
+  renamePlatformCredential: (credentialId: string, name: string) =>
+    request<ApiPlatformCredential>(
+      `/platform/credentials/${encodeURIComponent(credentialId)}`,
+      { method: "PATCH", body: JSON.stringify({ name }) },
+    ),
+  revokePlatformCredential: (credentialId: string) =>
+    request<{ affected_count: number }>(
+      `/platform/credentials/${encodeURIComponent(credentialId)}`,
+      { method: "DELETE" },
+    ),
+  revokeOtherPlatformCredentials: () =>
+    request<{ affected_count: number }>("/platform/credentials/actions/revoke-others", {
+      method: "POST",
+    }),
   elevatePlatformSession: (input: {
     current_password: string;
     totp_code?: string;

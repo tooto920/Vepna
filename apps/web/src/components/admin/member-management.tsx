@@ -52,6 +52,7 @@ function errorMessage(error: unknown): string {
 export function MemberManagement() {
   const router = useRouter();
   const [organization, setOrganization] = useState<ApiOrganization | null>(null);
+  const [platformOperator, setPlatformOperator] = useState(false);
   const [members, setMembers] = useState<ApiAdminMember[]>([]);
   const [classes, setClasses] = useState<ApiClass[]>([]);
   const [total, setTotal] = useState(0);
@@ -93,6 +94,7 @@ export function MemberManagement() {
         return;
       }
       setOrganization(nextOrganization);
+      setPlatformOperator(actor.platform_operator);
       setClasses(nextClasses);
       setMembers(result.items);
       setTotal(result.total);
@@ -221,7 +223,7 @@ export function MemberManagement() {
 
   return (
     <div className="container-wide py-8 md:py-12">
-      <WorkspaceNav active="admin" role="SCHOOL_ADMIN" />
+      <WorkspaceNav active="admin" role="SCHOOL_ADMIN" platformOperator={platformOperator} />
       <header className="py-8">
         <p className="section-kicker">{organization?.name}</p>
         <h1 className="mt-3 text-h1 font-semibold text-ink-900">Členové školy</h1>

@@ -19,7 +19,7 @@ import { ProgressOverview } from "@/components/learn/progress-overview";
 import { WorkspaceNav } from "@/components/shell/workspace-nav";
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, InboxIcon, Label, SkeletonCard, TextField, buttonStyles } from "@/components/ui";
 
-const ROLE_LABELS: Record<ApiActor["role"], string> = {
+const ROLE_LABELS: Record<Exclude<ApiActor["role"], null>, string> = {
   STUDENT: "Student",
   TEACHER: "Učitel",
   SCHOOL_ADMIN: "Správce školy",
@@ -238,11 +238,11 @@ export function LearnView() {
 
   return (
     <div className="container-page py-10 md:py-14">
-      <WorkspaceNav active="learn" role={actor.role} />
+      <WorkspaceNav active="learn" role={actor.role ?? undefined} platformOperator={actor.platform_operator} />
       <header className="flex flex-col gap-6 border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-caption font-semibold uppercase tracking-wider text-accent-700">
-            {ROLE_LABELS[actor.role]} · {organization.name}
+            {actor.role ? ROLE_LABELS[actor.role] : "Platformový operátor"} · {organization.name}
           </p>
           <h1 className="mt-3 text-h1 font-semibold text-ink-900">Výukový prostor</h1>
           <p className="mt-3 max-w-2xl text-body text-ink-600">

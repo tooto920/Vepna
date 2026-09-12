@@ -305,7 +305,7 @@ export function TutorView() {
 
   return (
     <div className="container-wide py-6 md:py-8">
-      <WorkspaceNav active="tutor" role={actor?.role} />
+      <WorkspaceNav active="tutor" role={actor?.role ?? undefined} platformOperator={actor?.platform_operator} />
       <header className="flex flex-col gap-5 py-7 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="section-kicker">Bezpečný pedagogický asistent</p>

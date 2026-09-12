@@ -20,12 +20,12 @@ export function LoginForm() {
     setError(null);
     setLoading(true);
     try {
-      await apiClient.login({
+      const actor = await apiClient.login({
         email: email.trim(),
         password,
-        organization_slug: organizationSlug.trim().toLowerCase(),
+        organization_slug: organizationSlug.trim().toLowerCase() || null,
       });
-      router.push("/learn");
+      router.push(actor.platform_operator && actor.role === null ? "/platform" : "/learn");
       router.refresh();
     } catch (requestError) {
       setError(
@@ -65,10 +65,9 @@ export function LoginForm() {
       />
       <TextField
         label="Identifikátor školy"
-        hint="Pro lokální demo použijte vepna-demo"
+        hint="Pro lokální demo použijte vepna-demo; platformový operátor může pole ponechat prázdné."
         value={organizationSlug}
         onChange={(event) => setOrganizationSlug(event.target.value)}
-        required
         maxLength={80}
         pattern="[a-z0-9][a-z0-9-]*"
       />
