@@ -21,14 +21,27 @@ _password_hasher = PasswordHasher()
 
 
 @dataclass(frozen=True, slots=True)
+class AuthenticatedPrincipal:
+    """A normal identity session; tenant context is optional for platform-only users."""
+
+    session_id: UUID
+    user_id: UUID
+    organization_id: UUID | None
+    role: str | None
+    expires_at: datetime
+    platform_operator: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class SessionPrincipal:
-    """The minimum trusted identity attached to a request."""
+    """A tenant-bound identity safe to inject into ordinary school APIs."""
 
     session_id: UUID
     user_id: UUID
     organization_id: UUID
     role: str
     expires_at: datetime
+    platform_operator: bool = False
 
 
 def normalize_email(value: str) -> str:
@@ -88,6 +101,11 @@ def organization_cookie_name(settings: Settings) -> str:
     selector can therefore only make authentication fail closed.
     """
     return "__Host-vepna_org" if settings.is_production else "vepna_org"
+
+
+def platform_user_cookie_name(settings: Settings) -> str:
+    """Untrusted selector for resolving membership-free platform sessions."""
+    return "__Host-vepna_platform_user" if settings.is_production else "vepna_platform_user"
 
 
 def session_expiry(settings: Settings, *, now: datetime | None = None) -> datetime:

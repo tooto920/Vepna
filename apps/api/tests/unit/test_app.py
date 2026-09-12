@@ -22,6 +22,8 @@ def make_client(**overrides: object) -> TestClient:
             "email_smtp_host": "smtp.example.test",
             "email_smtp_starttls": True,
             "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
+            "platform_webauthn_rp_id": "example.test",
+            "platform_webauthn_origins": ["https://app.example.test"],
             **overrides,
         }
     settings = Settings(**overrides)  # type: ignore[arg-type]

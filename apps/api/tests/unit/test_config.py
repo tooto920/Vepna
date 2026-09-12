@@ -73,6 +73,8 @@ def test_production_accepts_explicit_secure_runtime_configuration() -> None:
         email_smtp_host="smtp.example.test",
         email_smtp_starttls=True,
         mfa_encryption_key="MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
+        platform_webauthn_rp_id="example.test",
+        platform_webauthn_origins=["https://app.example.test"],
     )
     validate_runtime_settings(settings)
 
@@ -95,6 +97,8 @@ def test_production_rejects_short_metrics_tokens_and_remote_plaintext_ai() -> No
         "email_smtp_host": "smtp.example.test",
         "email_smtp_starttls": True,
         "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
+        "platform_webauthn_rp_id": "example.test",
+        "platform_webauthn_origins": ["https://app.example.test"],
     }
     with pytest.raises(ValueError, match="metrics token"):
         validate_runtime_settings(Settings(**base, metrics_token="too-short"))
@@ -119,7 +123,41 @@ def test_production_private_ollama_http_requires_explicit_acknowledgement() -> N
         "email_smtp_host": "smtp.example.test",
         "email_smtp_starttls": True,
         "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
+        "platform_webauthn_rp_id": "example.test",
+        "platform_webauthn_origins": ["https://app.example.test"],
     }
     with pytest.raises(ValueError, match="ALLOW_INSECURE_PRIVATE_NETWORK"):
         validate_runtime_settings(Settings(**base))
     validate_runtime_settings(Settings(**base, ai_allow_insecure_private_network=True))
+
+
+def test_production_rejects_platform_development_access_and_unsafe_webauthn() -> None:
+    base = {
+        "environment": "production",
+        "database_url": "postgresql+psycopg://vepna_app:strong-password@db.test:5432/vepna",
+        "cors_origins": ["https://app.example.test"],
+        "email_provider": "smtp",
+        "email_public_origin": "https://app.example.test",
+        "email_smtp_host": "smtp.example.test",
+        "email_smtp_starttls": True,
+        "mfa_encryption_key": "MsEfA6jMvX1bTScImVHr6OoZsIu9tJsKu914pjruTOg=",
+    }
+    with pytest.raises(ValueError, match="development access"):
+        validate_runtime_settings(
+            Settings(
+                **base,
+                platform_dev_access=True,
+                platform_webauthn_rp_id="example.test",
+                platform_webauthn_origins=["https://app.example.test"],
+            )
+        )
+    with pytest.raises(ValueError, match="localhost"):
+        validate_runtime_settings(Settings(**base))
+    with pytest.raises(ValueError, match="HTTPS"):
+        validate_runtime_settings(
+            Settings(
+                **base,
+                platform_webauthn_rp_id="example.test",
+                platform_webauthn_origins=["http://app.example.test"],
+            )
+        )

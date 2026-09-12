@@ -10,8 +10,19 @@ from pydantic import ValidationError
 
 from vepna.auth import SessionPrincipal
 from vepna.errors import ConflictError, ForbiddenError
-from vepna.models import PlatformAuditEvent, PlatformUserControl, User
-from vepna.platform_auth import PlatformPrincipal, get_platform_principal
+from vepna.models import (
+    AuditLog,
+    AuthSession,
+    PlatformAuditEvent,
+    PlatformCredential,
+    PlatformUserControl,
+    User,
+)
+from vepna.platform_auth import (
+    PlatformPrincipal,
+    get_platform_principal,
+    get_platform_vault_principal,
+)
 from vepna.routers.platform import (
     ApplyActionsRequest,
     PendingActionRequest,
@@ -23,13 +34,33 @@ from vepna.routers.platform import (
 class _ScalarSession:
     def __init__(self, value: object) -> None:
         self.value = value
+        self.added: list[object] = []
 
     async def scalar(self, _statement: object) -> object:
         return self.value
 
+    def add(self, value: object) -> None:
+        self.added.append(value)
+
 
 class _Result:
     rowcount = 2
+
+
+class _VaultResult:
+    def __init__(self, row: object) -> None:
+        self.row = row
+
+    def one_or_none(self) -> object:
+        return self.row
+
+
+class _VaultSession:
+    def __init__(self, row: object) -> None:
+        self.row = row
+
+    async def execute(self, _statement: object) -> _VaultResult:
+        return _VaultResult(self.row)
 
 
 class _ActionSession:
@@ -61,14 +92,21 @@ def _session_principal() -> SessionPrincipal:
 async def test_school_membership_never_implies_platform_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    sessions: list[_ScalarSession] = []
+
     @asynccontextmanager
     async def fake_db_session(*_args: object, **_kwargs: object):
-        yield _ScalarSession(False)
+        session = _ScalarSession(False)
+        sessions.append(session)
+        yield session
 
     monkeypatch.setattr("vepna.platform_auth.db_session", fake_db_session)
     request = Request({"type": "http", "method": "GET", "path": "/platform/access", "headers": []})
     with pytest.raises(ForbiddenError):
         await get_platform_principal(request, _session_principal())
+    assert len(sessions) == 2
+    assert isinstance(sessions[1].added[0], AuditLog)
+    assert sessions[1].added[0].action == "platform.access_denied"
 
 
 @pytest.mark.asyncio
@@ -219,3 +257,51 @@ async def test_operator_cannot_restrict_own_account_in_batch() -> None:
 def test_platform_principal_carries_no_client_supplied_role() -> None:
     principal = PlatformPrincipal(session=_session_principal())
     assert not hasattr(principal, "role")
+
+
+@pytest.mark.asyncio
+async def test_platform_vault_requires_live_elevation_and_non_revoked_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = _session_principal()
+    platform = PlatformPrincipal(session=identity)
+    credential = PlatformCredential(
+        id=uuid4(),
+        user_id=identity.user_id,
+        credential_id=b"credential",
+        public_key=b"public-key",
+        sign_count=0,
+        transports=[],
+        device_type="single_device",
+        backed_up=False,
+        name="Test device",
+    )
+    auth_session = AuthSession(
+        id=identity.session_id,
+        organization_id=identity.organization_id,
+        user_id=identity.user_id,
+        token_hash=b"t" * 32,
+        csrf_token_hash=b"c" * 32,
+        expires_at=identity.expires_at,
+        platform_credential_id=credential.id,
+        platform_elevated_until=datetime.now(UTC) - timedelta(seconds=1),
+    )
+
+    @asynccontextmanager
+    async def fake_db_session(*_args: object, **_kwargs: object):
+        yield _VaultSession((auth_session, credential))
+
+    monkeypatch.setattr("vepna.platform_auth.db_session", fake_db_session)
+    request = Request({"type": "http", "method": "GET", "path": "/platform/users", "headers": []})
+    with pytest.raises(ForbiddenError):
+        await get_platform_vault_principal(request, platform)
+
+    auth_session.platform_elevated_until = datetime.now(UTC) + timedelta(minutes=5)
+    credential.revoked_at = datetime.now(UTC)
+    with pytest.raises(ForbiddenError):
+        await get_platform_vault_principal(request, platform)
+
+    credential.revoked_at = None
+    vault = await get_platform_vault_principal(request, platform)
+    assert vault.credential_id == credential.id
+    assert not vault.development_bypass

@@ -41,14 +41,20 @@ from vepna.models import (
     Membership,
     Organization,
     PlatformAuditEvent,
+    PlatformCredential,
     PlatformMfaFactor,
     PlatformMfaRecoveryCode,
+    PlatformOperator,
     PlatformUserControl,
     SchoolClass,
     TeacherClassAssignment,
     User,
 )
-from vepna.platform_auth import CurrentPlatformPrincipal, elevation_is_active
+from vepna.platform_auth import (
+    CurrentPlatformPrincipal,
+    CurrentPlatformVaultPrincipal,
+    elevation_is_active,
+)
 from vepna.rate_limit import enforce_sensitive_action_rate_limit
 
 router = APIRouter(prefix="/platform", tags=["platform-control"])
@@ -81,6 +87,12 @@ class PlatformAccessResponse(BaseModel):
     elevated: bool
     elevated_until: datetime | None
     mfa_status: Literal["DISABLED", "PENDING", "ENABLED"]
+    primary_verified: bool
+    primary_verified_until: datetime | None
+    credential_count: int
+    bootstrap_eligible: bool
+    device_authorized: bool
+    development_access: bool
 
 
 class ElevateRequest(BaseModel):
@@ -358,10 +370,33 @@ async def platform_access(
     principal: CurrentPlatformPrincipal, response: Response
 ) -> PlatformAccessResponse:
     async with db_session(platform_operator_id=principal.user_id) as session:
-        elevated_until = await _session_elevation(session, principal.session_id)
+        auth_session = await session.scalar(
+            select(AuthSession).where(AuthSession.id == principal.session_id)
+        )
         factor = await session.scalar(
             select(PlatformMfaFactor).where(PlatformMfaFactor.user_id == principal.user_id)
         )
+        operator = await session.scalar(
+            select(PlatformOperator).where(PlatformOperator.user_id == principal.user_id)
+        )
+        credential_count = int(
+            await session.scalar(
+                select(func.count(PlatformCredential.id)).where(
+                    PlatformCredential.user_id == principal.user_id,
+                    PlatformCredential.revoked_at.is_(None),
+                )
+            )
+            or 0
+        )
+        active_credential = None
+        if auth_session is not None and auth_session.platform_credential_id is not None:
+            active_credential = await session.scalar(
+                select(PlatformCredential.id).where(
+                    PlatformCredential.id == auth_session.platform_credential_id,
+                    PlatformCredential.user_id == principal.user_id,
+                    PlatformCredential.revoked_at.is_(None),
+                )
+            )
         await _add_audit(
             session,
             actor_user_id=principal.user_id,
@@ -371,9 +406,36 @@ async def platform_access(
     response.headers["Cache-Control"] = "no-store"
     return PlatformAccessResponse(
         user_id=principal.user_id,
-        elevated=elevation_is_active(elevated_until),
-        elevated_until=elevated_until,
+        elevated=bool(
+            auth_session
+            and elevation_is_active(auth_session.platform_elevated_until)
+            and (
+                active_credential is not None
+                or (
+                    get_settings().platform_dev_access
+                    and get_settings().environment in {"dev", "staging"}
+                )
+            )
+        ),
+        elevated_until=(auth_session.platform_elevated_until if auth_session else None),
         mfa_status=_mfa_status(factor),
+        primary_verified=bool(
+            auth_session and elevation_is_active(auth_session.platform_primary_verified_until)
+        ),
+        primary_verified_until=(
+            auth_session.platform_primary_verified_until if auth_session else None
+        ),
+        credential_count=credential_count,
+        bootstrap_eligible=bool(
+            operator
+            and operator.bootstrap_allowed
+            and operator.bootstrap_completed_at is None
+            and credential_count == 0
+        ),
+        device_authorized=active_credential is not None,
+        development_access=bool(
+            get_settings().platform_dev_access and get_settings().environment in {"dev", "staging"}
+        ),
     )
 
 
@@ -389,7 +451,11 @@ async def elevate_platform_session(
     )
     failed = False
     elevated_until: datetime | None = None
+    primary_until: datetime | None = None
     mfa_status: Literal["DISABLED", "PENDING", "ENABLED"] = "DISABLED"
+    credential_count = 0
+    bootstrap_eligible = False
+    device_authorized = False
     async with db_session(
         principal.session.organization_id, platform_operator_id=principal.user_id
     ) as session:
@@ -406,6 +472,35 @@ async def elevate_platform_session(
             .with_for_update()
         )
         mfa_status = _mfa_status(factor)
+        operator = await session.scalar(
+            select(PlatformOperator).where(PlatformOperator.user_id == principal.user_id)
+        )
+        credential_count = int(
+            await session.scalar(
+                select(func.count(PlatformCredential.id)).where(
+                    PlatformCredential.user_id == principal.user_id,
+                    PlatformCredential.revoked_at.is_(None),
+                )
+            )
+            or 0
+        )
+        if auth_session is not None and auth_session.platform_credential_id is not None:
+            device_authorized = (
+                await session.scalar(
+                    select(PlatformCredential.id).where(
+                        PlatformCredential.id == auth_session.platform_credential_id,
+                        PlatformCredential.user_id == principal.user_id,
+                        PlatformCredential.revoked_at.is_(None),
+                    )
+                )
+                is not None
+            )
+        bootstrap_eligible = bool(
+            operator
+            and operator.bootstrap_allowed
+            and operator.bootstrap_completed_at is None
+            and credential_count == 0
+        )
         password_valid = user is not None and verify_password(
             user.password_hash, payload.current_password
         )
@@ -429,32 +524,65 @@ async def elevate_platform_session(
                 metadata={"mfa_required": mfa_status == "ENABLED"},
             )
         else:
-            elevated_until = datetime.now(UTC) + timedelta(
-                minutes=get_settings().platform_elevation_minutes
+            primary_until = datetime.now(UTC) + timedelta(
+                minutes=get_settings().platform_primary_verification_minutes
             )
-            auth_session.platform_elevated_until = elevated_until
+            auth_session.platform_primary_verified_until = primary_until
+            development_access = bool(
+                get_settings().platform_dev_access
+                and get_settings().environment in {"dev", "staging"}
+                and mfa_status == "ENABLED"
+            )
+            if development_access:
+                elevated_until = datetime.now(UTC) + timedelta(
+                    minutes=get_settings().platform_elevation_minutes
+                )
+                auth_session.platform_elevated_until = elevated_until
             await _add_audit(
                 session,
                 actor_user_id=principal.user_id,
-                action="platform.elevated",
+                action=(
+                    "platform.dev_access_used"
+                    if development_access
+                    else "platform.primary_verified"
+                ),
                 target_type="session",
                 target_id=str(principal.session_id),
-                metadata={"window_minutes": get_settings().platform_elevation_minutes},
+                metadata={
+                    "primary_window_minutes": get_settings().platform_primary_verification_minutes,
+                    "development_access": development_access,
+                },
             )
-    if failed or elevated_until is None:
+    if failed or primary_until is None:
         raise AuthenticationError("Ověření se nezdařilo.")
     response.headers["Cache-Control"] = "no-store"
     return PlatformAccessResponse(
         user_id=principal.user_id,
-        elevated=True,
+        elevated=elevated_until is not None,
         elevated_until=elevated_until,
         mfa_status=mfa_status,
+        primary_verified=True,
+        primary_verified_until=primary_until,
+        credential_count=credential_count,
+        bootstrap_eligible=bootstrap_eligible,
+        device_authorized=device_authorized,
+        development_access=bool(
+            get_settings().platform_dev_access and get_settings().environment in {"dev", "staging"}
+        ),
     )
 
 
 async def _require_elevation(session: AsyncSession, session_id: UUID) -> None:
     if not elevation_is_active(await _session_elevation(session, session_id)):
         raise ForbiddenError("Tato akce vyžaduje nové ověření.")
+
+
+async def _require_primary_verification(session: AsyncSession, session_id: UUID) -> None:
+    verified_until = await session.scalar(
+        select(AuthSession.platform_primary_verified_until).where(AuthSession.id == session_id)
+    )
+    if not elevation_is_active(verified_until):
+        raise ForbiddenError("Nejprve znovu potvrďte heslo.")
 
 
 @router.get("/mfa", response_model=MfaStatusResponse)
@@ -484,7 +612,7 @@ async def start_mfa_enrollment(
     secret = generate_totp_secret()
     expires_at = datetime.now(UTC) + timedelta(minutes=settings.mfa_pending_ttl_minutes)
     async with db_session(platform_operator_id=principal.user_id) as session:
-        await _require_elevation(session, principal.session_id)
+        await _require_primary_verification(session, principal.session_id)
         user = await session.scalar(select(User).where(User.id == principal.user_id))
         if user is None:
             raise NotFoundError()
@@ -543,7 +671,7 @@ async def verify_mfa_enrollment(
     recovery_codes: list[str] = []
     now = datetime.now(UTC)
     async with db_session(platform_operator_id=principal.user_id) as session:
-        await _require_elevation(session, principal.session_id)
+        await _require_primary_verification(session, principal.session_id)
         factor = await session.scalar(
             select(PlatformMfaFactor)
             .where(PlatformMfaFactor.user_id == principal.user_id)
@@ -601,7 +729,7 @@ async def verify_mfa_enrollment(
 @router.post("/mfa/recovery-codes", response_model=RecoveryCodesResponse)
 async def regenerate_mfa_recovery_codes(
     request: Request,
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     response: Response,
 ) -> RecoveryCodesResponse:
     await enforce_sensitive_action_rate_limit(
@@ -648,7 +776,7 @@ async def regenerate_mfa_recovery_codes(
 async def disable_mfa(
     payload: MfaProofRequest,
     request: Request,
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     response: Response,
 ) -> MfaStatusResponse:
     await enforce_sensitive_action_rate_limit(
@@ -695,7 +823,7 @@ async def disable_mfa(
 
 @router.get("/users", response_model=PlatformUserListResponse)
 async def list_platform_users(
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     q: str | None = Query(default=None, min_length=1, max_length=100),
     account_state: AccountState | None = Query(default=None, alias="status"),
     limit: int = Query(default=30, ge=1, le=100),
@@ -798,7 +926,7 @@ async def list_platform_users(
 
 @router.get("/organizations", response_model=OrganizationListResponse)
 async def list_platform_organizations(
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     q: str | None = Query(default=None, min_length=1, max_length=100),
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=100_000),
@@ -868,7 +996,7 @@ async def list_platform_organizations(
 
 @router.get("/security", response_model=SecuritySummaryResponse)
 async def platform_security_summary(
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
 ) -> SecuritySummaryResponse:
     since = datetime.now(UTC) - timedelta(hours=24)
     async with db_session(platform_operator_id=principal.user_id) as session:
@@ -898,7 +1026,7 @@ async def platform_security_summary(
 
 @router.get("/audit", response_model=list[AuditEventResponse])
 async def list_platform_audit(
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     action: str | None = Query(default=None, min_length=1, max_length=120),
     actor_user_id: UUID | None = None,
     target: str | None = Query(default=None, min_length=1, max_length=120),
@@ -1105,7 +1233,7 @@ async def _apply_action(
 async def apply_platform_actions(
     payload: ApplyActionsRequest,
     request: Request,
-    principal: CurrentPlatformPrincipal,
+    principal: CurrentPlatformVaultPrincipal,
     background_tasks: BackgroundTasks,
 ) -> ApplyActionsResponse:
     await enforce_sensitive_action_rate_limit(

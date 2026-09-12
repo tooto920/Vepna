@@ -202,10 +202,18 @@ async def seed() -> None:
                 select(PlatformOperator).where(PlatformOperator.user_id == admin.id)
             )
             if operator is None:
-                session.add(PlatformOperator(user_id=admin.id, is_active=True))
+                session.add(
+                    PlatformOperator(
+                        user_id=admin.id,
+                        is_active=True,
+                        bootstrap_allowed=True,
+                    )
+                )
             else:
                 operator.is_active = True
                 operator.revoked_at = None
+                if operator.bootstrap_completed_at is None:
+                    operator.bootstrap_allowed = True
             await session.flush()
             await session.execute(
                 text("SELECT set_config('app.platform_operator_id', :user_id, true)"),

@@ -130,3 +130,20 @@ def test_account_recovery_mfa_migration_is_linear_and_fail_closed() -> None:
     assert "vepna_complete_password_reset" in source
     assert "SECURITY DEFINER" in source
     assert "REVOKE ALL ON FUNCTION" in source
+
+
+def test_operations_hq_migration_adds_narrow_webauthn_rls() -> None:
+    migration = (
+        Path(__file__).parents[2] / "alembic" / "versions" / "0010_operations_hq_webauthn.py"
+    )
+    source = migration.read_text(encoding="utf-8")
+    assert 'down_revision: str | None = "0009_account_recovery_mfa"' in source
+    assert "platform_credentials" in source
+    assert "platform_webauthn_challenges" in source
+    assert "CREATE POLICY platform_operators_self" in source
+    assert "GRANT SELECT ON platform_operators TO vepna_app" in source
+    assert "GRANT UPDATE (bootstrap_allowed, bootstrap_completed_at)" in source
+    assert "platform_primary_verified_until" in source
+    assert "sessions_platform_insert" in source
+    assert "FORCE ROW LEVEL SECURITY" in source
+    assert "user_id::text = NULLIF(current_setting('app.platform_operator_id'" in source

@@ -5,11 +5,18 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from vepna.app import create_app
-from vepna.auth import SessionPrincipal, hash_password
-from vepna.auth_deps import get_current_principal
+from vepna.auth import AuthenticatedPrincipal, SessionPrincipal, hash_password
+from vepna.auth_deps import get_authenticated_principal, get_current_principal
 from vepna.config import Settings
 from vepna.errors import AuthenticationError
-from vepna.models import AuditLog, AuthSession, Membership, Organization, User
+from vepna.models import (
+    AuditLog,
+    AuthSession,
+    Membership,
+    Organization,
+    PlatformAuditEvent,
+    User,
+)
 from vepna.routers import auth as auth_router
 
 
@@ -63,7 +70,7 @@ def test_me_endpoint_returns_server_derived_identity() -> None:
     app = create_app(Settings(environment="test"))
     expires_at = datetime.now(UTC) + timedelta(hours=1)
     principal = SessionPrincipal(uuid4(), uuid4(), uuid4(), "TEACHER", expires_at)
-    app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
     with TestClient(app) as client:
         result = client.get("/auth/me")
     assert result.status_code == 200
@@ -72,7 +79,45 @@ def test_me_endpoint_returns_server_derived_identity() -> None:
         "organization_id": str(principal.organization_id),
         "role": "TEACHER",
         "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
+        "platform_operator": False,
     }
+
+
+def test_platform_only_identity_can_use_own_account_without_tenant_context(monkeypatch) -> None:
+    app = create_app(Settings(environment="test"))
+    principal = AuthenticatedPrincipal(
+        uuid4(),
+        uuid4(),
+        None,
+        None,
+        datetime.now(UTC) + timedelta(hours=1),
+        platform_operator=True,
+    )
+    user = User(
+        id=principal.user_id,
+        email="operator@example.test",
+        password_hash=hash_password("not-a-real-production-password"),
+        display_name="Platform Operator",
+    )
+    captured: dict[str, object] = {}
+
+    class AccountSession:
+        async def scalar(self, _statement: object) -> User:
+            return user
+
+    @asynccontextmanager
+    async def fake_db_session(*args: object, **kwargs: object):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        yield AccountSession()
+
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with TestClient(app) as client:
+        result = client.get("/auth/account")
+    assert result.status_code == 200
+    assert result.json()["role"] is None
+    assert captured["kwargs"] == {"platform_operator_id": principal.user_id}
 
 
 def test_student_cannot_list_organization_members() -> None:
@@ -119,7 +164,7 @@ def test_login_creates_opaque_cookie_and_returns_membership_role(monkeypatch) ->
     fake_session = _FakeSession(organization, user, membership)
 
     @asynccontextmanager
-    async def fake_db_session(_organization_id=None):
+    async def fake_db_session(*_args: object, **_kwargs: object):
         yield fake_session
 
     monkeypatch.setattr(auth_router, "db_session", fake_db_session)
@@ -148,6 +193,103 @@ def test_login_creates_opaque_cookie_and_returns_membership_role(monkeypatch) ->
     assert len(created_session.csrf_token_hash) == 32
     assert created_session.token_hash != created_session.csrf_token_hash
     assert any(isinstance(value, AuditLog) for value in fake_session.added)
+
+
+def test_platform_login_creates_membership_free_session_and_selector(monkeypatch) -> None:
+    user = User(
+        id=uuid4(),
+        email="operator@example.test",
+        password_hash=hash_password("local-test-password"),
+        display_name="Platform Operator",
+        is_active=True,
+    )
+
+    class LookupSession:
+        async def scalar(self, _statement: object) -> User:
+            return user
+
+    class WriteSession:
+        def __init__(self) -> None:
+            self.added: list[object] = []
+
+        def add(self, value: object) -> None:
+            self.added.append(value)
+
+        async def flush(self) -> None:
+            return None
+
+    write_session = WriteSession()
+    invocations = 0
+
+    @asynccontextmanager
+    async def fake_db_session(*_args: object, **_kwargs: object):
+        nonlocal invocations
+        invocations += 1
+        yield LookupSession() if invocations == 1 else write_session
+
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with _client() as client:
+        result = client.post(
+            "/auth/login",
+            json={"email": "operator@example.test", "password": "local-test-password"},
+        )
+
+    assert result.status_code == 200
+    assert result.json()["organization_id"] is None
+    assert result.json()["role"] is None
+    assert result.json()["platform_operator"] is True
+    session = next(item for item in write_session.added if isinstance(item, AuthSession))
+    assert session.organization_id is None
+    assert any(isinstance(item, PlatformAuditEvent) for item in write_session.added)
+    selector = next(
+        value for value in result.headers.get_list("set-cookie") if "vepna_platform_user=" in value
+    )
+    assert "HttpOnly" in selector
+    assert str(user.id) in selector
+
+
+def test_platform_login_failure_is_generic_and_audited(monkeypatch) -> None:
+    user = User(
+        id=uuid4(),
+        email="operator@example.test",
+        password_hash=hash_password("local-test-password"),
+        display_name="Platform Operator",
+        is_active=True,
+    )
+
+    class LookupSession:
+        async def scalar(self, _statement: object) -> User:
+            return user
+
+    class AuditSession:
+        def __init__(self) -> None:
+            self.added: list[object] = []
+
+        def add(self, value: object) -> None:
+            self.added.append(value)
+
+    audit_session = AuditSession()
+    invocations = 0
+
+    @asynccontextmanager
+    async def fake_db_session(*_args: object, **_kwargs: object):
+        nonlocal invocations
+        invocations += 1
+        yield LookupSession() if invocations == 1 else audit_session
+
+    monkeypatch.setattr(auth_router, "db_session", fake_db_session)
+    with _client() as client:
+        result = client.post(
+            "/auth/login",
+            json={"email": "operator@example.test", "password": "wrong-password"},
+        )
+
+    assert result.status_code == 401
+    assert result.json()["error"]["message"] == "Neplatné přihlašovací údaje."
+    assert not any("vepna_session=" in item for item in result.headers.get_list("set-cookie"))
+    event = next(item for item in audit_session.added if isinstance(item, PlatformAuditEvent))
+    assert event.action == "auth.platform_login_failed"
+    assert event.success is False
 
 
 def test_login_wrong_password_is_generic_and_does_not_set_cookie(monkeypatch) -> None:
@@ -321,14 +463,14 @@ def test_user_cannot_revoke_a_guessed_or_foreign_session_id(monkeypatch) -> None
     principal = SessionPrincipal(
         uuid4(), uuid4(), uuid4(), "STUDENT", datetime.now(UTC) + timedelta(hours=1)
     )
-    app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
 
     class MissingSession:
         async def scalar(self, _statement: object) -> None:
             return None
 
     @asynccontextmanager
-    async def fake_db_session(_organization_id=None):
+    async def fake_db_session(*_args: object, **_kwargs: object):
         yield MissingSession()
 
     monkeypatch.setattr(auth_router, "db_session", fake_db_session)
@@ -342,7 +484,7 @@ def test_user_can_revoke_only_their_own_current_session(monkeypatch) -> None:
     principal = SessionPrincipal(
         uuid4(), uuid4(), uuid4(), "STUDENT", datetime.now(UTC) + timedelta(hours=1)
     )
-    app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
     target = AuthSession(
         id=principal.session_id,
         organization_id=principal.organization_id,
@@ -361,7 +503,7 @@ def test_user_can_revoke_only_their_own_current_session(monkeypatch) -> None:
             added.append(value)
 
     @asynccontextmanager
-    async def fake_db_session(_organization_id=None):
+    async def fake_db_session(*_args: object, **_kwargs: object):
         yield OwnSession()
 
     monkeypatch.setattr(auth_router, "db_session", fake_db_session)

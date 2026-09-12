@@ -45,10 +45,16 @@ def test_identity_metadata_contains_expected_tables_and_tenant_keys() -> None:
         "password_reset_tokens",
         "platform_mfa_factors",
         "platform_mfa_recovery_codes",
+        "platform_credentials",
+        "platform_webauthn_challenges",
     }
     assert "organization_id" in Membership.__table__.c
     assert "organization_id" in AuthSession.__table__.c
     assert AuthSession.__table__.c.csrf_token_hash.nullable is False
+    assert any(
+        constraint.name == "fk_sessions_active_membership"
+        for constraint in AuthSession.__table__.foreign_key_constraints
+    )
     assert "organization_id" in AuditLog.__table__.c
     assert User.__table__.c.email.unique is True
     assert Organization.__table__.c.slug.unique is True

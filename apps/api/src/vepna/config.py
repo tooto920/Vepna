@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     member_activation_ttl_hours: int = Field(default=48, ge=1, le=168)
     password_reset_ttl_minutes: int = Field(default=30, ge=10, le=120)
     platform_elevation_minutes: int = Field(default=10, ge=5, le=30)
+    platform_primary_verification_minutes: int = Field(default=10, ge=5, le=30)
+    platform_webauthn_challenge_ttl_minutes: int = Field(default=5, ge=1, le=10)
+    platform_webauthn_rp_id: str = Field(default="localhost", min_length=1, max_length=253)
+    platform_webauthn_rp_name: str = Field(
+        default="Vepna Operations HQ", min_length=1, max_length=100
+    )
+    platform_webauthn_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    platform_dev_access: bool = False
     mfa_pending_ttl_minutes: int = Field(default=15, ge=5, le=60)
     mfa_encryption_key: SecretStr | None = None
 
@@ -161,6 +169,34 @@ class Settings(BaseSettings):
             raise ValueError("email_public_origin must be an absolute origin without a path")
         return f"{parsed.scheme}://{parsed.netloc}"
 
+    @field_validator("platform_webauthn_origins")
+    @classmethod
+    def validate_webauthn_origins(cls, origins: list[str]) -> list[str]:
+        if not origins:
+            raise ValueError("platform_webauthn_origins must not be empty")
+        normalized: list[str] = []
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.netloc
+                or parsed.path not in {"", "/"}
+                or parsed.query
+                or parsed.fragment
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError("platform WebAuthn origins must be absolute origins")
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return normalized
+
+    @field_validator("platform_webauthn_rp_id")
+    @classmethod
+    def validate_webauthn_rp_id(cls, value: str) -> str:
+        if "://" in value or "/" in value or ":" in value or any(ch.isspace() for ch in value):
+            raise ValueError("platform WebAuthn RP ID must be a hostname without scheme or port")
+        return value.lower().rstrip(".")
+
     @field_validator("mfa_encryption_key", mode="before")
     @classmethod
     def normalize_mfa_key(cls, value: object) -> object:
@@ -230,6 +266,20 @@ def validate_runtime_settings(settings: Settings) -> None:
         raise ValueError("production SMTP delivery must use STARTTLS")
     if settings.mfa_encryption_key is None:
         raise ValueError("production platform MFA requires an encryption key")
+    if settings.platform_dev_access:
+        raise ValueError("production must not enable platform development access")
+    if settings.platform_webauthn_rp_id in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("production WebAuthn RP ID must not be localhost")
+    if any(urlsplit(origin).scheme != "https" for origin in settings.platform_webauthn_origins):
+        raise ValueError("production WebAuthn origins must use HTTPS")
+    if any(
+        not (
+            (urlsplit(origin).hostname or "") == settings.platform_webauthn_rp_id
+            or (urlsplit(origin).hostname or "").endswith(f".{settings.platform_webauthn_rp_id}")
+        )
+        for origin in settings.platform_webauthn_origins
+    ):
+        raise ValueError("production WebAuthn origins must be within the configured RP ID")
     if (
         settings.ai_provider == "openrouter"
         and settings.ai_base_url

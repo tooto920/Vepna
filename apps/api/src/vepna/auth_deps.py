@@ -9,17 +9,19 @@ from fastapi import Depends, Request
 from sqlalchemy import func, select
 
 from vepna.auth import (
+    AuthenticatedPrincipal,
     SessionPrincipal,
     csrf_cookie_name,
     hash_session_token,
     organization_cookie_name,
+    platform_user_cookie_name,
     session_cookie_name,
     session_is_expired,
 )
 from vepna.config import get_settings
 from vepna.db import db_session
 from vepna.errors import AuthenticationError, CsrfError
-from vepna.models import AuditLog, AuthSession, Membership, Organization, User
+from vepna.models import AuditLog, AuthSession, Membership, Organization, PlatformAuditEvent, User
 
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -44,7 +46,9 @@ def _validate_session_csrf(request: Request, auth_session: AuthSession) -> None:
         raise CsrfError()
 
 
-async def get_current_principal(request: Request) -> SessionPrincipal:
+async def _get_tenant_principal(
+    request: Request, token_hash: bytes, selected_organization_id: UUID
+) -> SessionPrincipal:
     """Resolve the opaque cookie and membership in one transaction.
 
     The organization selector cookie sets the RLS context before the session
@@ -52,16 +56,6 @@ async def get_current_principal(request: Request) -> SessionPrincipal:
     same organization, so the selector is never trusted as identity.
     """
     settings = get_settings()
-    token = request.cookies.get(session_cookie_name(settings))
-    token_hash = hash_session_token(token or "")
-    organization_selector = request.cookies.get(organization_cookie_name(settings), "")
-    try:
-        selected_organization_id = UUID(organization_selector)
-    except (ValueError, AttributeError):
-        selected_organization_id = None
-    if not token_hash or selected_organization_id is None:
-        raise AuthenticationError()
-
     now = datetime.now(UTC)
     principal: SessionPrincipal | None = None
     reject_after_commit = False
@@ -113,6 +107,9 @@ async def get_current_principal(request: Request) -> SessionPrincipal:
             account_allowed = bool(
                 await session.scalar(select(func.vepna_account_is_allowed(auth_session.user_id)))
             )
+            platform_operator = bool(
+                await session.scalar(select(func.vepna_is_platform_operator(auth_session.user_id)))
+            )
             if row is None or not account_allowed:
                 auth_session.revoked_at = now
                 session.add(
@@ -135,14 +132,123 @@ async def get_current_principal(request: Request) -> SessionPrincipal:
                 principal = SessionPrincipal(
                     session_id=auth_session.id,
                     user_id=user.id,
-                    organization_id=auth_session.organization_id,
+                    organization_id=selected_organization_id,
                     role=membership.role,
                     expires_at=auth_session.expires_at,
+                    platform_operator=platform_operator,
                 )
 
     if reject_after_commit or principal is None:
         raise AuthenticationError()
     request.state.security_principal = principal
+    return principal
+
+
+async def _get_platform_only_principal(
+    request: Request, token_hash: bytes, selected_user_id: UUID
+) -> AuthenticatedPrincipal:
+    settings = get_settings()
+    now = datetime.now(UTC)
+    principal: AuthenticatedPrincipal | None = None
+    reject_after_commit = False
+    async with db_session(platform_operator_id=selected_user_id) as session:
+        auth_session = await session.scalar(
+            select(AuthSession).where(
+                AuthSession.token_hash == token_hash,
+                AuthSession.user_id == selected_user_id,
+                AuthSession.organization_id.is_(None),
+                AuthSession.revoked_at.is_(None),
+            )
+        )
+        if auth_session is None:
+            raise AuthenticationError()
+        if session_is_expired(
+            settings,
+            expires_at=auth_session.expires_at,
+            last_seen_at=auth_session.last_seen_at,
+            now=now,
+        ):
+            auth_session.revoked_at = now
+            session.add(
+                PlatformAuditEvent(
+                    actor_user_id=selected_user_id,
+                    action="auth.platform_session_expired",
+                    target_type="session",
+                    target_id=str(auth_session.id),
+                    success=False,
+                    event_metadata={},
+                )
+            )
+            reject_after_commit = True
+        else:
+            _validate_session_csrf(request, auth_session)
+            user = await session.scalar(
+                select(User).where(
+                    User.id == selected_user_id,
+                    User.is_active.is_(True),
+                    func.vepna_account_is_allowed(User.id),
+                    func.vepna_is_platform_operator(User.id),
+                )
+            )
+            if user is None:
+                auth_session.revoked_at = now
+                reject_after_commit = True
+            else:
+                if now - auth_session.last_seen_at >= timedelta(
+                    seconds=settings.session_touch_interval_seconds
+                ):
+                    auth_session.last_seen_at = now
+                principal = AuthenticatedPrincipal(
+                    session_id=auth_session.id,
+                    user_id=user.id,
+                    organization_id=None,
+                    role=None,
+                    expires_at=auth_session.expires_at,
+                    platform_operator=True,
+                )
+    if reject_after_commit or principal is None:
+        raise AuthenticationError()
+    request.state.security_principal = principal
+    return principal
+
+
+async def get_authenticated_principal(
+    request: Request,
+) -> AuthenticatedPrincipal | SessionPrincipal:
+    """Resolve either a tenant session or a membership-free platform session.
+
+    Both selector cookies are untrusted lookup hints. A forged value cannot
+    create identity because the opaque token, RLS context and server-side grant
+    must all agree.
+    """
+    settings = get_settings()
+    token_hash = hash_session_token(request.cookies.get(session_cookie_name(settings), ""))
+    if not token_hash:
+        raise AuthenticationError()
+    try:
+        organization_id = UUID(request.cookies.get(organization_cookie_name(settings), ""))
+    except (ValueError, AttributeError):
+        organization_id = None
+    if organization_id is not None:
+        return await _get_tenant_principal(request, token_hash, organization_id)
+    try:
+        platform_user_id = UUID(request.cookies.get(platform_user_cookie_name(settings), ""))
+    except (ValueError, AttributeError):
+        platform_user_id = None
+    if platform_user_id is None:
+        raise AuthenticationError()
+    return await _get_platform_only_principal(request, token_hash, platform_user_id)
+
+
+CurrentAuthenticatedPrincipal = Annotated[
+    AuthenticatedPrincipal | SessionPrincipal, Depends(get_authenticated_principal)
+]
+
+
+async def get_current_principal(request: Request) -> SessionPrincipal:
+    principal = await get_authenticated_principal(request)
+    if not isinstance(principal, SessionPrincipal):
+        raise AuthenticationError()
     return principal
 
 

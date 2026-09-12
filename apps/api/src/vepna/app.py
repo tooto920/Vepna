@@ -43,6 +43,8 @@ from vepna.routers import (
     notifications,
     organizations,
     platform,
+    platform_operations,
+    platform_webauthn,
     progress,
 )
 from vepna.security import OriginValidationMiddleware, SecurityHeadersMiddleware
@@ -115,6 +117,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(progress.router)
     app.include_router(platform.router)
+    app.include_router(platform_operations.router)
+    app.include_router(platform_webauthn.router)
     app.include_router(ai_tutor.router)
 
     @app.get("/healthz", tags=["ops"])

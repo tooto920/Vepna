@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vepna.account_security import (
     deliver_security_notice,
@@ -14,6 +15,8 @@ from vepna.account_security import (
     process_password_reset_request,
 )
 from vepna.auth import (
+    AuthenticatedPrincipal,
+    SessionPrincipal,
     csrf_cookie_name,
     hash_password,
     hash_session_token,
@@ -21,13 +24,14 @@ from vepna.auth import (
     new_session_token,
     normalize_email,
     organization_cookie_name,
+    platform_user_cookie_name,
     reject_authentication,
     session_cookie_name,
     session_expiry,
     session_is_expired,
     verify_password,
 )
-from vepna.auth_deps import CurrentPrincipal
+from vepna.auth_deps import CurrentAuthenticatedPrincipal
 from vepna.config import get_settings
 from vepna.db import db_session
 from vepna.errors import (
@@ -44,6 +48,7 @@ from vepna.models import (
     MemberActivationToken,
     Membership,
     Organization,
+    PlatformAuditEvent,
     User,
 )
 from vepna.rate_limit import enforce_login_rate_limit, enforce_sensitive_action_rate_limit
@@ -61,7 +66,7 @@ def _log_login_failure(payload: "LoginRequest") -> None:
     logger.warning(
         "auth_login_failed",
         account_hash=_fingerprint(payload.email),
-        organization_hash=_fingerprint(payload.organization_slug),
+        organization_hash=_fingerprint(payload.organization_slug or "platform"),
     )
 
 
@@ -93,6 +98,13 @@ def _clear_auth_cookies(response: Response) -> None:
         httponly=True,
         samesite="lax",
     )
+    response.delete_cookie(
+        key=platform_user_cookie_name(settings),
+        path="/",
+        secure=settings.is_production,
+        httponly=True,
+        samesite="lax",
+    )
 
 
 class LoginRequest(BaseModel):
@@ -100,7 +112,9 @@ class LoginRequest(BaseModel):
 
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
-    organization_slug: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    organization_slug: str | None = Field(
+        default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$"
+    )
 
     @field_validator("email")
     @classmethod
@@ -115,8 +129,9 @@ class ActorResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     user_id: str
-    organization_id: str
-    role: str
+    organization_id: str | None
+    role: str | None
+    platform_operator: bool = False
     expires_at: datetime | None = None
 
 
@@ -171,7 +186,7 @@ class AccountResponse(BaseModel):
     user_id: UUID
     email: str
     display_name: str
-    role: str
+    role: str | None
 
 
 class UpdateProfileRequest(BaseModel):
@@ -197,15 +212,51 @@ class SessionActionResponse(BaseModel):
     revoked_count: int
 
 
+IdentityPrincipal = AuthenticatedPrincipal | SessionPrincipal
+
+
+def _add_identity_audit(
+    session: AsyncSession,
+    principal: IdentityPrincipal,
+    *,
+    action: str,
+    resource_type: str,
+    resource_id: str | None = None,
+    metadata: dict[str, object] | None = None,
+    success: bool = True,
+) -> None:
+    if principal.organization_id is None:
+        session.add(
+            PlatformAuditEvent(
+                actor_user_id=principal.user_id,
+                action=action,
+                target_type=resource_type,
+                target_id=resource_id,
+                success=success,
+                event_metadata=metadata or {},
+            )
+        )
+    else:
+        session.add(
+            AuditLog(
+                organization_id=principal.organization_id,
+                actor_user_id=principal.user_id,
+                action=action,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                event_metadata=metadata or {},
+            )
+        )
+
+
 @router.post("/login", response_model=ActorResponse)
 async def login(payload: LoginRequest, request: Request, response: Response) -> ActorResponse:
-    """Authenticate within an explicitly named organization.
-
-    Requiring the slug before touching memberships allows membership RLS to be
-    active even during login. All failure branches return the same message.
-    """
+    """Authenticate to a tenant, or to a dedicated membership-free operator session."""
     settings = get_settings()
     await enforce_login_rate_limit(request, payload.email)
+    if payload.organization_slug is None:
+        return await _login_platform_operator(payload, request, response)
+
     async with db_session() as session:
         organization = await session.scalar(
             select(Organization).where(
@@ -340,12 +391,128 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
         samesite="lax",
         path="/",
     )
+    response.delete_cookie(
+        key=platform_user_cookie_name(settings),
+        path="/",
+        secure=settings.is_production,
+        httponly=True,
+        samesite="lax",
+    )
+    async with db_session() as session:
+        is_platform_operator = bool(
+            await session.scalar(select(func.vepna_is_platform_operator(user.id)))
+        )
     _set_no_store(response)
     return ActorResponse(
         user_id=str(user.id),
         organization_id=str(organization.id),
         role=membership.role,
         expires_at=expires_at,
+        platform_operator=is_platform_operator,
+    )
+
+
+async def _login_platform_operator(
+    payload: LoginRequest, request: Request, response: Response
+) -> ActorResponse:
+    """Create a session with no school membership or tenant privileges."""
+    settings = get_settings()
+    async with db_session() as session:
+        user = await session.scalar(
+            select(User).where(
+                User.email == payload.email,
+                User.is_active.is_(True),
+                User.must_change_password.is_(False),
+                func.vepna_account_is_allowed(User.id),
+                func.vepna_is_platform_operator(User.id),
+            )
+        )
+    if user is None:
+        verify_password(_DUMMY_PASSWORD_HASH, payload.password)
+        _log_login_failure(payload)
+        raise reject_authentication()
+    if not verify_password(user.password_hash, payload.password):
+        async with db_session(platform_operator_id=user.id) as session:
+            session.add(
+                PlatformAuditEvent(
+                    actor_user_id=user.id,
+                    action="auth.platform_login_failed",
+                    target_type="auth",
+                    success=False,
+                    event_metadata={"method": "password"},
+                )
+            )
+        _log_login_failure(payload)
+        raise reject_authentication()
+
+    raw_token = new_session_token()
+    csrf_token = new_csrf_token()
+    expires_at = session_expiry(settings)
+    async with db_session(platform_operator_id=user.id) as session:
+        auth_session = AuthSession(
+            organization_id=None,
+            user_id=user.id,
+            token_hash=hash_session_token(raw_token),
+            csrf_token_hash=hash_session_token(csrf_token),
+            expires_at=expires_at,
+            user_agent=(request.headers.get("user-agent") or "")[:512] or None,
+        )
+        session.add(auth_session)
+        await session.flush()
+        session.add(
+            PlatformAuditEvent(
+                actor_user_id=user.id,
+                action="auth.platform_login",
+                target_type="session",
+                target_id=str(auth_session.id),
+                success=True,
+                event_metadata={"method": "password"},
+            )
+        )
+    response.set_cookie(
+        key=session_cookie_name(settings),
+        value=raw_token,
+        max_age=settings.session_ttl_hours * 60 * 60,
+        expires=expires_at,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        path="/",
+    )
+    response.set_cookie(
+        key=csrf_cookie_name(settings),
+        value=csrf_token,
+        max_age=settings.session_ttl_hours * 60 * 60,
+        expires=expires_at,
+        httponly=False,
+        secure=settings.is_production,
+        samesite="strict",
+        path="/",
+    )
+    response.set_cookie(
+        key=platform_user_cookie_name(settings),
+        value=str(user.id),
+        max_age=settings.session_ttl_hours * 60 * 60,
+        expires=expires_at,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        path="/",
+    )
+    response.delete_cookie(
+        key=organization_cookie_name(settings),
+        path="/",
+        secure=settings.is_production,
+        httponly=True,
+        samesite="lax",
+    )
+    _set_no_store(response)
+    return ActorResponse(
+        user_id=str(user.id),
+        organization_id=None,
+        role=None,
+        expires_at=expires_at,
+        platform_operator=True,
     )
 
 
@@ -523,19 +690,23 @@ async def complete_password_reset(
 
 
 @router.get("/me", response_model=ActorResponse)
-async def me(principal: CurrentPrincipal, response: Response) -> ActorResponse:
+async def me(principal: CurrentAuthenticatedPrincipal, response: Response) -> ActorResponse:
     _set_no_store(response)
     return ActorResponse(
         user_id=str(principal.user_id),
-        organization_id=str(principal.organization_id),
+        organization_id=(str(principal.organization_id) if principal.organization_id else None),
         role=principal.role,
         expires_at=principal.expires_at,
+        platform_operator=principal.platform_operator,
     )
 
 
 @router.get("/account", response_model=AccountResponse)
-async def account(principal: CurrentPrincipal, response: Response) -> AccountResponse:
-    async with db_session(principal.organization_id) as session:
+async def account(principal: CurrentAuthenticatedPrincipal, response: Response) -> AccountResponse:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         user = await session.scalar(select(User).where(User.id == principal.user_id))
     if user is None:
         raise NotFoundError()
@@ -550,22 +721,25 @@ async def account(principal: CurrentPrincipal, response: Response) -> AccountRes
 
 @router.patch("/account", response_model=AccountResponse)
 async def update_account(
-    payload: UpdateProfileRequest, principal: CurrentPrincipal, response: Response
+    payload: UpdateProfileRequest,
+    principal: CurrentAuthenticatedPrincipal,
+    response: Response,
 ) -> AccountResponse:
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         user = await session.scalar(select(User).where(User.id == principal.user_id))
         if user is None:
             raise NotFoundError()
         user.display_name = payload.display_name
-        session.add(
-            AuditLog(
-                organization_id=principal.organization_id,
-                actor_user_id=principal.user_id,
-                action="account.profile_updated",
-                resource_type="user",
-                resource_id=str(user.id),
-                event_metadata={"fields": ["display_name"]},
-            )
+        _add_identity_audit(
+            session,
+            principal,
+            action="account.profile_updated",
+            resource_type="user",
+            resource_id=str(user.id),
+            metadata={"fields": ["display_name"]},
         )
     _set_no_store(response)
     return AccountResponse(
@@ -580,7 +754,7 @@ async def update_account(
 async def change_password(
     payload: ChangePasswordRequest,
     request: Request,
-    principal: CurrentPrincipal,
+    principal: CurrentAuthenticatedPrincipal,
     background_tasks: BackgroundTasks,
 ) -> SessionActionResponse:
     await enforce_sensitive_action_rate_limit(
@@ -590,19 +764,20 @@ async def change_password(
     failed = False
     revoked_count = 0
     recipient: str | None = None
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         user = await session.scalar(select(User).where(User.id == principal.user_id))
         if user is None or not verify_password(user.password_hash, payload.current_password):
             failed = True
-            session.add(
-                AuditLog(
-                    organization_id=principal.organization_id,
-                    actor_user_id=principal.user_id,
-                    action="account.password_change_failed",
-                    resource_type="user",
-                    resource_id=str(principal.user_id),
-                    event_metadata={},
-                )
+            _add_identity_audit(
+                session,
+                principal,
+                action="account.password_change_failed",
+                resource_type="user",
+                resource_id=str(principal.user_id),
+                success=False,
             )
         elif verify_password(user.password_hash, payload.new_password):
             raise ConflictError("Nové heslo musí být odlišné od současného.")
@@ -620,15 +795,20 @@ async def change_password(
                 )
                 or 0
             )
-            session.add(
-                AuditLog(
-                    organization_id=principal.organization_id,
-                    actor_user_id=principal.user_id,
-                    action="account.password_changed",
-                    resource_type="user",
-                    resource_id=str(principal.user_id),
-                    event_metadata={"other_sessions_revoked": revoked_count},
-                )
+            current_session = await session.scalar(
+                select(AuthSession).where(AuthSession.id == principal.session_id)
+            )
+            if current_session is not None:
+                current_session.platform_primary_verified_until = None
+                current_session.platform_elevated_until = None
+                current_session.platform_credential_id = None
+            _add_identity_audit(
+                session,
+                principal,
+                action="account.password_changed",
+                resource_type="user",
+                resource_id=str(principal.user_id),
+                metadata={"other_sessions_revoked": revoked_count},
             )
     if failed:
         raise reject_authentication()
@@ -646,24 +826,39 @@ async def change_password(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(principal: CurrentPrincipal, response: Response) -> Response:
+async def logout(principal: CurrentAuthenticatedPrincipal, response: Response) -> Response:
     now = datetime.now(UTC)
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         auth_session = await session.scalar(
             select(AuthSession).where(AuthSession.id == principal.session_id)
         )
         if auth_session is not None and auth_session.revoked_at is None:
             auth_session.revoked_at = now
-            session.add(
-                AuditLog(
-                    organization_id=principal.organization_id,
-                    actor_user_id=principal.user_id,
-                    action="auth.logout",
-                    resource_type="session",
-                    resource_id=str(principal.session_id),
-                    event_metadata={"reason": "user_logout"},
+            if principal.organization_id is None:
+                session.add(
+                    PlatformAuditEvent(
+                        actor_user_id=principal.user_id,
+                        action="auth.platform_logout",
+                        target_type="session",
+                        target_id=str(principal.session_id),
+                        success=True,
+                        event_metadata={"reason": "user_logout"},
+                    )
                 )
-            )
+            else:
+                session.add(
+                    AuditLog(
+                        organization_id=principal.organization_id,
+                        actor_user_id=principal.user_id,
+                        action="auth.logout",
+                        resource_type="session",
+                        resource_id=str(principal.session_id),
+                        event_metadata={"reason": "user_logout"},
+                    )
+                )
     _clear_auth_cookies(response)
     _set_no_store(response)
     response.status_code = status.HTTP_204_NO_CONTENT
@@ -672,13 +867,16 @@ async def logout(principal: CurrentPrincipal, response: Response) -> Response:
 
 @router.get("/sessions", response_model=list[SessionResponse])
 async def list_sessions(
-    principal: CurrentPrincipal,
+    principal: CurrentAuthenticatedPrincipal,
     response: Response,
 ) -> list[SessionResponse]:
     """List only the caller's active, non-expired sessions."""
     settings = get_settings()
     now = datetime.now(UTC)
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         sessions = (
             await session.scalars(
                 select(AuthSession)
@@ -714,12 +912,15 @@ async def list_sessions(
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_session(
     session_id: UUID,
-    principal: CurrentPrincipal,
+    principal: CurrentAuthenticatedPrincipal,
     response: Response,
 ) -> Response:
     """Revoke one of the caller's sessions without exposing other users' IDs."""
     now = datetime.now(UTC)
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         target = await session.scalar(
             select(AuthSession).where(
                 AuthSession.id == session_id,
@@ -731,15 +932,13 @@ async def revoke_session(
         if target is None:
             raise NotFoundError()
         target.revoked_at = now
-        session.add(
-            AuditLog(
-                organization_id=principal.organization_id,
-                actor_user_id=principal.user_id,
-                action="auth.session_revoked",
-                resource_type="session",
-                resource_id=str(target.id),
-                event_metadata={"reason": "user_revocation"},
-            )
+        _add_identity_audit(
+            session,
+            principal,
+            action="auth.session_revoked",
+            resource_type="session",
+            resource_id=str(target.id),
+            metadata={"reason": "user_revocation"},
         )
     if session_id == principal.session_id:
         _clear_auth_cookies(response)
@@ -749,9 +948,14 @@ async def revoke_session(
 
 
 @router.post("/sessions/actions/revoke-others", response_model=SessionActionResponse)
-async def revoke_other_sessions(principal: CurrentPrincipal) -> SessionActionResponse:
+async def revoke_other_sessions(
+    principal: CurrentAuthenticatedPrincipal,
+) -> SessionActionResponse:
     now = datetime.now(UTC)
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         result = await session.execute(
             update(AuthSession)
             .where(
@@ -763,24 +967,25 @@ async def revoke_other_sessions(principal: CurrentPrincipal) -> SessionActionRes
             .values(revoked_at=now)
         )
         count = int(result.rowcount or 0)
-        session.add(
-            AuditLog(
-                organization_id=principal.organization_id,
-                actor_user_id=principal.user_id,
-                action="auth.other_sessions_revoked",
-                resource_type="session",
-                event_metadata={"sessions_revoked": count},
-            )
+        _add_identity_audit(
+            session,
+            principal,
+            action="auth.other_sessions_revoked",
+            resource_type="session",
+            metadata={"sessions_revoked": count},
         )
     return SessionActionResponse(revoked_count=count)
 
 
 @router.post("/sessions/actions/revoke-all", response_model=SessionActionResponse)
 async def revoke_all_sessions(
-    principal: CurrentPrincipal, response: Response
+    principal: CurrentAuthenticatedPrincipal, response: Response
 ) -> SessionActionResponse:
     now = datetime.now(UTC)
-    async with db_session(principal.organization_id) as session:
+    async with db_session(
+        principal.organization_id,
+        platform_operator_id=(principal.user_id if principal.organization_id is None else None),
+    ) as session:
         result = await session.execute(
             update(AuthSession)
             .where(
@@ -791,14 +996,12 @@ async def revoke_all_sessions(
             .values(revoked_at=now)
         )
         count = int(result.rowcount or 0)
-        session.add(
-            AuditLog(
-                organization_id=principal.organization_id,
-                actor_user_id=principal.user_id,
-                action="auth.all_sessions_revoked",
-                resource_type="session",
-                event_metadata={"sessions_revoked": count},
-            )
+        _add_identity_audit(
+            session,
+            principal,
+            action="auth.all_sessions_revoked",
+            resource_type="session",
+            metadata={"sessions_revoked": count},
         )
     _clear_auth_cookies(response)
     _set_no_store(response)

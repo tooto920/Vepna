@@ -68,5 +68,7 @@ def test_production_email_and_mfa_configuration_fail_closed() -> None:
         email_smtp_host="smtp.example.test",
         email_smtp_starttls=True,
         mfa_encryption_key=Fernet.generate_key().decode(),
+        platform_webauthn_rp_id="example.test",
+        platform_webauthn_origins=["https://app.example.test"],
     )
     validate_runtime_settings(settings)
