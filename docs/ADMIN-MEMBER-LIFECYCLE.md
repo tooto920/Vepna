@@ -2,7 +2,7 @@
 
 Vepna's controlled-beta administration flow is organization-scoped and uses
 the existing `users` + `memberships` identity model. The current Alembic head
-is `0009_account_recovery_mfa`.
+is `0010_operations_hq_webauthn`.
 
 ## Lifecycle
 

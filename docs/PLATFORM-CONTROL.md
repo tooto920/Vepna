@@ -1,5 +1,9 @@
 # Platform Control security model
 
+> Operations HQ now adds platform-only sessions, passkey possession and the two-door vault model.
+> The authoritative setup, credential lifecycle and recovery runbook is
+> [`OPERATIONS-HQ.md`](OPERATIONS-HQ.md). This document retains the account-control semantics.
+
 `/platform` is Vepna's internal operational surface. It is deliberately
 separate from `/admin`, which manages one school. A `SCHOOL_ADMIN` membership,
 including a forged or legacy `PLATFORM_ADMIN` membership value, grants no
@@ -11,25 +15,23 @@ platform access.
   `platform_operators`.
 - The API can only ask the narrow `vepna_is_platform_operator(user_id)`
   predicate. The runtime role cannot enumerate or mutate operator grants.
-- Every platform endpoint first validates the normal opaque server session,
-  tenant membership, CSRF token (for mutations), and Origin, then validates the
-  independent operator grant.
+- Every platform endpoint first validates an opaque server session, CSRF token
+  (for mutations), Origin, and the independent operator grant. The session may
+  be tenant-bound or a membership-free platform-only session. Tenant APIs still
+  require a real active membership and reject platform-only sessions.
 - Revoking the grant takes effect on the next request. There is no browser
   `platformAdmin` flag.
 - Cross-tenant reads and writes use explicit platform RLS policies guarded by
   the active operator context. Ordinary tenant policies remain enabled and
   unchanged.
 
-Production should additionally place `/platform` behind private/VPN access or
-an allowlisted reverse-proxy policy. This network boundary is intentionally not
-hard-coded into the application because the current deployment infrastructure
-does not yet provide a trustworthy source IP policy.
+Network changes are audit/risk signals, not an authentication factor. Fixed IP
+allowlisting is intentionally not required; it cannot replace passkey possession.
 
 ## Step-up authentication
 
-Blocking, account deactivation, reactivation, membership termination and deletion requests
-require the current password again. Successful re-authentication records a
-short, server-side `platform_elevated_until` window on the exact session. The
+Operational reads and high-risk actions require password + TOTP + passkey and
+a short, server-side `platform_elevated_until` window on the exact session. The
 window defaults to 10 minutes and is bounded to 5–30 minutes. Attempts are
 rate-limited through the existing Redis-backed sensitive-action limiter and
 success/failure is audited. Revoking the session immediately revokes elevation.
@@ -95,4 +97,5 @@ The deterministic development seed gives `admin@demo.vepna.local` a dedicated
 platform-operator row in addition to its school-admin membership. This is a
 development-only convenience and still proves the two grants are independent.
 Production operator provisioning/revocation must remain an out-of-band,
-audited operational procedure.
+audited operational procedure. The seed authorizes bootstrap only before that
+account has ever established a credential; see `OPERATIONS-HQ.md`.

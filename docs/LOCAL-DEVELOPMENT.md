@@ -78,12 +78,15 @@ identifier `vepna-demo` with the password chosen above:
 | Teacher | `teacher@demo.vepna.local` |
 | Student | `student@demo.vepna.local` |
 
-For local platform-control testing, the seeded school-admin identity also has
+For local Operations HQ testing, the seeded school-admin identity also has
 an **independent** development-only `platform_operators` grant. After login,
-open [http://localhost:3000/platform](http://localhost:3000/platform). The
-school role itself does not grant access; production operator provisioning is
-out-of-band. See `docs/PLATFORM-CONTROL.md` for state, re-authentication,
-deletion and MFA limitations.
+leave the school identifier blank and open
+[http://localhost:3000/platform](http://localhost:3000/platform). The school
+role itself does not grant access. The development seed authorizes only the
+first passkey bootstrap and never bypasses password, TOTP, WebAuthn or CSRF.
+See `docs/OPERATIONS-HQ.md` for the two-door model, production bootstrap,
+trusted-credential lifecycle, recovery boundary and optional explicitly
+labeled development access.
 
 The seed creates **Vepna Demo Gymnázium**, class **1.A**, three fictional
 students, a teacher, a Python course, two lessons, two published assignments
@@ -146,8 +149,13 @@ npm run test:e2e
 
 The suite performs the full admin → teacher → student → teacher review flow,
 the Mailpit-backed invitation and password-recovery flows, platform MFA, and
-checks wrong-password, CSRF, HttpOnly cookie, role-escalation, guessed-object,
+uses Chromium's virtual WebAuthn authenticator for the real Operations HQ
+two-door flow, and checks wrong-password, CSRF, HttpOnly cookie, role-escalation, guessed-object,
 logout and revoked-session boundaries without arbitrary sleeps.
+
+The Operations HQ scenario consumes the one-time demo bootstrap and revokes its
+virtual passkey. Run it against a clean disposable seeded database. Do not use
+it against an operator account or database you intend to preserve.
 
 ## Local quality gates
 

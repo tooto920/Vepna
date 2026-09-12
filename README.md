@@ -39,7 +39,7 @@ The web app can be checked from `apps/web` with `npm ci`, `npm run lint`,
 `npm run typecheck`, `npm test`, and `npm run build`. API checks require Python
 3.12 plus the development extras from `apps/api/pyproject.toml`.
 
-The migrations currently end at `0008_platform_control` and are run from `apps/api` with
+The migrations currently end at `0010_operations_hq_webauthn` and are run from `apps/api` with
 `MIGRATE_DATABASE_URL=postgresql+psycopg://... alembic upgrade head`; the
 runtime API must use a separate `VEPNA_DATABASE_URL` role with RLS enabled.
 
@@ -52,6 +52,10 @@ production credentials.
 School member provisioning, lifecycle, class assignment and account/session
 management are documented in
 [`docs/ADMIN-MEMBER-LIFECYCLE.md`](docs/ADMIN-MEMBER-LIFECYCLE.md).
+
+The independent operator account, two-door Operations HQ vault and passkey
+bootstrap/recovery procedures are documented in
+[`docs/OPERATIONS-HQ.md`](docs/OPERATIONS-HQ.md).
 
 ## Decision Records
 
