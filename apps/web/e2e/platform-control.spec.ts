@@ -1,33 +1,55 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type CDPSession, type Page, test } from "@playwright/test";
 import { totp } from "./helpers/totp";
 
 const password = process.env.VEPNA_E2E_DEMO_PASSWORD;
 const apiBaseUrl = process.env.VEPNA_E2E_API_URL ?? "http://localhost:8000";
 
-async function login(page: Page, email: string) {
+async function login(page: Page, email: string, organization = "vepna-demo") {
   await page.goto("/login");
   await page.getByLabel("E-mail").fill(email);
   await page.getByLabel("Heslo").fill(password ?? "");
-  await page.getByLabel("Identifikátor školy").fill("vepna-demo");
+  await page.getByLabel("Identifikátor školy").fill(organization);
   await page.getByRole("button", { name: "Přihlásit se" }).click();
-  await expect(page.getByRole("heading", { name: "Výukový prostor" })).toBeVisible();
 }
 
-test.describe("real platform control", () => {
-  test.skip(!password, "Set VEPNA_E2E_DEMO_PASSWORD to the development seed password");
+const virtualAuthenticatorOptions = {
+  protocol: "ctap2" as const,
+  transport: "internal" as const,
+  hasResidentKey: true,
+  hasUserVerification: true,
+  isUserVerified: true,
+  automaticPresenceSimulation: true,
+};
 
-  test("school roles cannot enter the platform surface", async ({ page }) => {
+async function addVirtualPasskey(cdp: CDPSession) {
+  return cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualAuthenticatorOptions,
+  });
+}
+
+async function enableVirtualPasskey(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await addVirtualPasskey(cdp);
+  return { cdp, authenticatorId };
+}
+
+test.describe("real Operations HQ authorization", () => {
+  test.skip(!password, "Set VEPNA_E2E_DEMO_PASSWORD to the development seed password");
+  test.describe.configure({ mode: "serial" });
+
+  test("school roles cannot enter or query the platform surface", async ({ page }) => {
     await login(page, "teacher@demo.vepna.local");
+    await expect(page.getByRole("heading", { name: "Výukový prostor" })).toBeVisible();
     await page.goto("/platform");
     await expect(
       page.getByRole("alert").filter({ hasText: "Platform Control není dostupný" }),
     ).toBeVisible();
-    const direct = await page.request.get(`${apiBaseUrl}/platform/users`);
-    expect(direct.status()).toBe(403);
+    expect((await page.request.get(`${apiBaseUrl}/platform/overview`)).status()).toBe(403);
+    expect((await page.request.get(`${apiBaseUrl}/platform/credentials`)).status()).toBe(403);
   });
 
-  test("operator stages, applies, re-authenticates and audits account control", async ({
-    browser,
+  test("operator completes both doors, loads real operations data, then revokes trust", async ({
     page,
   }) => {
     const runtimeErrors: string[] = [];
@@ -35,111 +57,142 @@ test.describe("real platform control", () => {
       if (message.type() === "error") runtimeErrors.push(message.text());
     });
     page.on("pageerror", (error) => runtimeErrors.push(error.message));
+    const virtualPasskey = await enableVirtualPasskey(page);
 
-    const studentContext = await browser.newContext();
-    const studentPage = await studentContext.newPage();
-    await login(studentPage, "student3@demo.vepna.local");
+    // A blank school selector deliberately requests a membership-free platform session.
+    await login(page, "admin@demo.vepna.local", "");
+    await expect(page.getByRole("heading", { name: "Platformový vault je uzamčený" })).toBeVisible();
+    expect((await page.request.get(`${apiBaseUrl}/platform/overview`)).status()).toBe(403);
 
-    await login(page, "admin@demo.vepna.local");
-    await page.goto("/platform");
-    await expect(page.getByRole("heading", { name: "Řízení platformy Vepna" })).toBeVisible();
+    await page.getByLabel("Současné heslo").fill(password ?? "");
+    await page.getByRole("button", { name: "Ověřit heslo" }).click();
+    await expect(page.getByRole("heading", { name: "Platformové MFA" })).toBeVisible();
+    await page.getByRole("button", { name: "Zahájit bezpečné nastavení" }).click();
+    const secret = (await page.getByTestId("mfa-secret").textContent())?.trim();
+    expect(secret).toBeTruthy();
+    await page.getByLabel("První šestimístný kód").fill(totp(secret ?? ""));
+    await page.getByRole("button", { name: "Ověřit a zapnout MFA" }).click();
+    const recoveryCodes = page.locator('[aria-label="Jednorázové recovery kódy"] code');
+    await expect(recoveryCodes).toHaveCount(10);
+    const recoveryCode = (await recoveryCodes.first().textContent())?.trim();
+    expect(recoveryCode).toBeTruthy();
+    await page.getByRole("button", { name: "Potvrzuji bezpečné uložení" }).click();
+
+    await page.getByLabel("Název zařízení").fill("Playwright virtual authenticator");
+    await page.getByRole("button", { name: "Zaregistrovat první passkey" }).click();
+    await expect(page.getByRole("heading", { name: "Provozní centrum Vepny" })).toBeVisible();
+    const overview = await page.request.get(`${apiBaseUrl}/platform/overview`);
+    expect(overview.status()).toBe(200);
+    expect((await overview.json()).total_organizations).toBeGreaterThan(0);
+
+    await page.getByRole("tab", { name: "Organizace" }).click();
+    await expect(page.getByText("Vepna Demo Gymnázium").first()).toBeVisible();
+
+    // Prove that a previously registered passkey can unlock a fresh platform session.
+    // The one-time recovery code avoids waiting for a new TOTP time step and exercises
+    // the same server-side MFA boundary without weakening replay protection.
+    await page.context().clearCookies();
+    await login(page, "admin@demo.vepna.local", "");
+    await expect(page.getByRole("heading", { name: "Platformový vault je uzamčený" })).toBeVisible();
+    await page.getByLabel("Současné heslo").fill(password ?? "");
+    await page.getByLabel("TOTP nebo recovery kód").fill(recoveryCode ?? "");
+    await page.getByRole("button", { name: "Ověřit heslo a MFA" }).click();
+    await expect(page.getByRole("heading", { name: "2. Ověřte autorizované zařízení" })).toBeVisible();
+    let authenticationPayload: unknown;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/platform/credentials/authentication/verify")) {
+        authenticationPayload = request.postDataJSON();
+      }
+    });
+    await page.getByRole("button", { name: "Odemknout pomocí passkey" }).click();
+    await expect(page.getByRole("heading", { name: "Provozní centrum Vepny" })).toBeVisible();
+    expect((await page.request.get(`${apiBaseUrl}/platform/overview`)).status()).toBe(200);
+    expect(authenticationPayload).toBeTruthy();
+    const csrf = (await page.context().cookies()).find((cookie) => cookie.name === "vepna_csrf");
+    const replay = await page.request.post(
+      `${apiBaseUrl}/platform/credentials/authentication/verify`,
+      {
+        headers: {
+          Origin: "http://localhost:3000",
+          "X-CSRF-Token": csrf?.value ?? "",
+        },
+        data: authenticationPayload,
+      },
+    );
+    expect(replay.status()).toBe(401);
+
+    for (const tabName of [
+      "Přehled",
+      "Uživatelé",
+      "Organizace",
+      "AI",
+      "Infrastruktura",
+      "Bezpečnost",
+      "E-mail",
+      "Sessions",
+      "Audit",
+      "Autorizovaná zařízení",
+    ]) {
+      const tab = page.getByRole("tab", { name: tabName, exact: true });
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+    }
 
     for (const viewport of [
       { width: 375, height: 812 },
-      { width: 640, height: 900 }, // 1280 CSS pixels at 200% browser zoom.
+      { width: 640, height: 900 }, // Equivalent to 1280 CSS pixels at 200% zoom.
       { width: 768, height: 900 },
       { width: 1280, height: 900 },
       { width: 1440, height: 900 },
     ]) {
       await page.setViewportSize(viewport);
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-      );
-      expect(overflow, `platform page overflow at ${viewport.width}px`).toBe(false);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+        ),
+        `Operations HQ overflow at ${viewport.width}px`,
+      ).toBe(false);
     }
 
-    for (const tabName of ["Uživatelé", "Organizace", "Bezpečnost", "Audit", "Přehled"]) {
-      const tab = page.getByRole("tab", { name: tabName });
-      await tab.click();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-      );
-      expect(overflow, `platform ${tabName} view has document overflow`).toBe(false);
-    }
-
-    await page.getByRole("tab", { name: "Uživatelé" }).click();
-    await page.getByLabel("Hledat jméno nebo e-mail").fill("student3@demo.vepna.local");
-    const row = page.locator("tbody tr").filter({ hasText: "student3@demo.vepna.local" });
-    await expect(row).toBeVisible();
-    await row.getByRole("button", { name: "Řídit účet" }).click();
-    await page.getByLabel("Důvod administrativní akce").fill("E2E temporary review");
-    await page.getByRole("button", { name: "Pozastavit" }).click();
-    await expect(page.getByRole("heading", { name: "1 čekajících změn" })).toBeVisible();
-    await page.getByRole("button", { name: "Použít změny" }).click();
-    await expect(page.getByRole("status")).toContainText("Použito změn: 1");
-    expect((await studentContext.request.get(`${apiBaseUrl}/auth/me`)).status()).toBe(401);
-
-    await row.getByRole("button", { name: "Řídit účet" }).click();
-    await page.getByLabel("Důvod administrativní akce").fill("E2E review completed");
-    await page.getByRole("button", { name: "Reaktivovat" }).click();
-    await page.getByLabel("Současné heslo pro zvýšené oprávnění").fill(password ?? "");
-    await page.getByRole("button", { name: "Použít změny" }).click();
-    await expect(page.getByRole("status")).toContainText("Použito změn: 1");
-
-    await page.getByRole("tab", { name: "Audit" }).click();
-    await expect(page.getByText("platform.action.suspend_user").first()).toBeVisible();
-    await expect(page.getByText("platform.action.reactivate_user").first()).toBeVisible();
-    await studentContext.close();
-    expect(runtimeErrors).toEqual([]);
-  });
-
-  test("operator enrolls TOTP, rejects replay, uses recovery and disables MFA", async ({ page }) => {
-    await login(page, "admin@demo.vepna.local");
-    await page.goto("/platform");
-    await page.getByRole("tab", { name: "MFA" }).click();
-
-    await page.getByLabel("Současné heslo").fill(password ?? "");
-    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
-    await page.getByRole("button", { name: "Zahájit bezpečné nastavení" }).click();
-    const secret = (await page.getByTestId("mfa-secret").textContent())?.trim();
-    expect(secret).toBeTruthy();
-    const enrollmentCode = totp(secret ?? "");
-    await page.getByLabel("První šestimístný kód").fill(enrollmentCode);
-    await page.getByRole("button", { name: "Ověřit a zapnout MFA" }).click();
-    const recoveryCodeItems = page.locator('[aria-label="Jednorázové recovery kódy"] code');
-    await expect(recoveryCodeItems).toHaveCount(10);
-    const recoveryCodes = await recoveryCodeItems.allTextContents();
-    await page.getByRole("button", { name: "Potvrzuji bezpečné uložení" }).click();
-
-    await page.getByLabel("Současné heslo").fill(password ?? "");
-    await page.getByLabel("TOTP nebo recovery kód").fill(enrollmentCode);
-    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
-
-    await page.getByLabel("TOTP nebo recovery kód").fill(recoveryCodes[0]);
-    await page.getByRole("button", { name: "Ověřit", exact: true }).click();
-    await expect(page.getByText("Totožnost byla znovu ověřena.")).toBeVisible();
-
-    const users = await page.request.get(
-      `${apiBaseUrl}/platform/users?q=${encodeURIComponent("teacher@demo.vepna.local")}&limit=10`,
+    await page.getByRole("tab", { name: "Autorizovaná zařízení" }).click();
+    let currentDevice = page.locator("li").filter({ hasText: "Aktuální passkey" });
+    await expect(currentDevice.getByRole("textbox", { name: /Název passkey/ })).toHaveValue(
+      "Playwright virtual authenticator",
     );
-    expect(users.status()).toBe(200);
-    const teacher = ((await users.json()) as { items: Array<{ id: string; email: string }> }).items.find(
-      (item) => item.email === "teacher@demo.vepna.local",
+    await currentDevice
+      .getByRole("textbox", { name: /Název passkey/ })
+      .fill("Playwright verified passkey");
+    await currentDevice.getByRole("button", { name: "Přejmenovat" }).click();
+    currentDevice = page.locator("li").filter({ hasText: "Aktuální passkey" });
+    await expect(currentDevice.getByRole("textbox", { name: /Název passkey/ })).toHaveValue(
+      "Playwright verified passkey",
     );
-    expect(teacher).toBeTruthy();
-    const csrf = (await page.context().cookies()).find((cookie) => cookie.name === "vepna_csrf");
-    expect(csrf?.value).toBeTruthy();
-    const action = await page.request.post(`${apiBaseUrl}/platform/actions/apply`, {
-      headers: { Origin: "http://localhost:3000", "X-CSRF-Token": csrf?.value ?? "" },
-      data: { actions: [{ action: "REVOKE_SESSIONS", target_user_id: teacher?.id }] },
+
+    await virtualPasskey.cdp.send("WebAuthn.removeVirtualAuthenticator", {
+      authenticatorId: virtualPasskey.authenticatorId,
     });
-    expect(action.status()).toBe(200);
+    await addVirtualPasskey(virtualPasskey.cdp);
+    await page.getByLabel("Název nového passkey").fill("Backup virtual passkey");
+    await page.getByRole("button", { name: "Přidat passkey" }).click();
+    const backupInput = page.getByRole("textbox", { name: /Název passkey/ }).first();
+    await expect(backupInput).toHaveValue("Backup virtual passkey");
+    const backupDevice = backupInput.locator("xpath=ancestor::li");
+    await expect(backupDevice).toContainText("Aktuální passkey");
+    const originalDevice = page
+      .getByRole("textbox", { name: /Název passkey/ })
+      .nth(1)
+      .locator("xpath=ancestor::li");
+    await expect(originalDevice.getByRole("textbox", { name: /Název passkey/ })).toHaveValue(
+      "Playwright verified passkey",
+    );
+    await page.getByRole("button", { name: "Odvolat všechny ostatní passkeys" }).click();
+    await expect(originalDevice).toContainText("odvolán");
 
-    await page.getByLabel("TOTP nebo recovery kód pro vypnutí").fill(recoveryCodes[1]);
-    await page.getByRole("button", { name: "Vypnout MFA" }).click();
-    await expect(page.getByText("Platformové MFA bylo vypnuto")).toBeVisible();
-    await expect(page.getByText("Vypnuté", { exact: true })).toBeVisible();
+    currentDevice = page.locator("li").filter({ hasText: "Aktuální passkey" });
+    await currentDevice.getByRole("button", { name: "Odvolat", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Platformový vault je uzamčený" })).toBeVisible();
+    await expect(page.getByText("Bootstrap není autorizován")).toBeVisible();
+    expect((await page.request.get(`${apiBaseUrl}/platform/overview`)).status()).toBe(403);
+    expect(runtimeErrors).toEqual([]);
   });
 });
