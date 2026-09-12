@@ -13,6 +13,12 @@ from vepna.ai.types import ChatMessage, ChatParams, ChatResult, EngineHealth, To
 
 
 class InferenceEngine(Protocol):
+    @property
+    def provider_name(self) -> str: ...
+
+    @property
+    def model_name(self) -> str: ...
+
     async def chat(
         self,
         messages: list[ChatMessage],

@@ -24,15 +24,16 @@ describe("SiteHeader", () => {
     }
   });
 
-  it("status page is reachable from both the nav and the CTA button", () => {
+  it("status and interactive demo are reachable from the header", () => {
     render(<SiteHeader />);
-    const statusLinks = screen.getAllByRole("link", {
-      name: "Stav systému",
-    });
-    expect(statusLinks.length).toBeGreaterThanOrEqual(2);
-    for (const link of statusLinks) {
-      expect(link).toHaveAttribute("href", "/status");
-    }
+    expect(screen.getByRole("link", { name: "Stav systému" })).toHaveAttribute(
+      "href",
+      "/status",
+    );
+    expect(screen.getByRole("link", { name: /Vyzkoušet demo/ })).toHaveAttribute(
+      "href",
+      "/demo",
+    );
   });
 });
 
@@ -76,4 +77,3 @@ describe("MobileNav", () => {
     expect(trigger).toHaveFocus();
   });
 });
-

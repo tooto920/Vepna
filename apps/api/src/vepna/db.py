@@ -49,12 +49,16 @@ def _get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 @asynccontextmanager
 async def db_session(
     org_id: UUID | None = None,
+    membership_id: UUID | None = None,
+    platform_operator_id: UUID | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Yield a session bound to a single transaction.
 
     If ``org_id`` is given, RLS tenant context is set for that transaction only
     (SET LOCAL semantics via set_config(..., is_local => true)), so pooled
-    connections can never leak tenant state between requests.
+    connections can never leak tenant state between requests. ``membership_id``
+    further scopes private per-user tables such as notifications. It is always
+    server-derived from the authenticated principal.
     """
     session = _get_sessionmaker()()
     try:
@@ -63,6 +67,16 @@ async def db_session(
                 await session.execute(
                     text("SELECT set_config('app.org_id', :org_id, true)"),
                     {"org_id": str(org_id)},
+                )
+            if membership_id is not None:
+                await session.execute(
+                    text("SELECT set_config('app.membership_id', :membership_id, true)"),
+                    {"membership_id": str(membership_id)},
+                )
+            if platform_operator_id is not None:
+                await session.execute(
+                    text("SELECT set_config('app.platform_operator_id', :operator_id, true)"),
+                    {"operator_id": str(platform_operator_id)},
                 )
             yield session
     finally:

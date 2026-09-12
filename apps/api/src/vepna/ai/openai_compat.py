@@ -40,7 +40,15 @@ from vepna.ai.resilience import (
     TransientProviderError,
     execute_with_retries,
 )
-from vepna.ai.types import ChatMessage, ChatParams, ChatResult, EngineHealth, TokenCallback, Usage
+from vepna.ai.types import (
+    ChatMessage,
+    ChatParams,
+    ChatResult,
+    EngineHealth,
+    TokenCallback,
+    Usage,
+    validate_messages,
+)
 from vepna.logging import get_logger
 
 logger = get_logger(__name__)
@@ -88,6 +96,14 @@ class OpenAICompatEngine:
     def breaker(self) -> CircuitBreaker:
         return self._breaker
 
+    @property
+    def provider_name(self) -> str:
+        return "openai-compatible"
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -100,10 +116,7 @@ class OpenAICompatEngine:
         params: ChatParams,
         on_token: TokenCallback | None = None,
     ) -> ChatResult:
-        if not messages:
-            raise ValueError("at least one chat message is required")
-        if len(messages) > 100:
-            raise ValueError("too many chat messages")
+        validate_messages(messages)
         # Gating, retries, and breaker accounting are owned by the resilience
         # executor (single choke point) — no outer acquire here, which would
         # deadlock HALF_OPEN recovery by consuming the single probe slot.
@@ -323,6 +336,7 @@ class OpenAICompatEngine:
     # ------------------------------------------------------------------ health
 
     async def health(self) -> EngineHealth:
+        started = time.perf_counter()
         try:
             response = await self._client.get(
                 "/models",
@@ -330,11 +344,31 @@ class OpenAICompatEngine:
                 timeout=min(_HEALTH_TIMEOUT_S, self._timeout_s),
             )
         except httpx.HTTPError as exc:
-            return EngineHealth(healthy=False, detail=f"unreachable:{type(exc).__name__}")
+            return EngineHealth(
+                healthy=False,
+                detail=f"unreachable:{type(exc).__name__}",
+                state="offline",
+                provider=self.provider_name,
+                model=self.model_name,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
         try:
             if response.status_code == 200:
-                return EngineHealth(healthy=True)
-            return EngineHealth(healthy=False, detail=f"http_{response.status_code}")
+                return EngineHealth(
+                    healthy=True,
+                    state="online",
+                    provider=self.provider_name,
+                    model=self.model_name,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            return EngineHealth(
+                healthy=False,
+                detail=f"http_{response.status_code}",
+                state="degraded",
+                provider=self.provider_name,
+                model=self.model_name,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
         finally:
             await response.aclose()
 

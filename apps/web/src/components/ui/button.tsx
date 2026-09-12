@@ -1,19 +1,20 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "dark" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg" | "icon";
 
 const baseStyles =
   "inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-sm font-medium " +
   "transition-[background-color,border-color,color,box-shadow,transform] duration-(--duration-fast) ease-(--ease-swift) " +
-  "disabled:pointer-events-none disabled:opacity-50 active:translate-y-px";
+  "disabled:pointer-events-none disabled:opacity-50 active:scale-[0.98]";
 
 const variantStyles: Record<ButtonVariant, string> = {
   primary:
     "bg-accent-700 text-white shadow-xs hover:bg-accent-800 active:bg-accent-800",
   secondary:
     "border border-line-strong bg-surface text-ink-900 shadow-xs hover:bg-surface-muted active:bg-surface-sunken",
+  dark: "bg-ink-900 text-white shadow-sm hover:bg-accent-800 active:bg-accent-900",
   ghost: "text-ink-700 hover:bg-surface-sunken hover:text-ink-900",
   danger: "bg-danger text-white shadow-xs hover:bg-danger-800",
 };
@@ -115,4 +116,3 @@ export function Button({
     </button>
   );
 }
-

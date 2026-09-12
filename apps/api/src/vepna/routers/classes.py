@@ -1,10 +1,11 @@
 """School class and roster endpoints."""
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, true
+from sqlalchemy import delete, func, select, true
 
 from vepna.auth_deps import CurrentPrincipal
 from vepna.db import db_session
@@ -18,6 +19,7 @@ from vepna.models import (
     TeacherClassAssignment,
     User,
 )
+from vepna.pagination import PaginationParams
 from vepna.policy import require_role
 
 router = APIRouter(prefix="/classes", tags=["classes"])
@@ -52,6 +54,28 @@ class AddTeacherRequest(BaseModel):
     can_edit: bool = True
 
 
+class BulkClassMembersRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["ADD", "REMOVE"]
+    role: Literal["STUDENT", "TEACHER"]
+    user_ids: list[UUID] = Field(min_length=1, max_length=50)
+    can_edit: bool = True
+
+    @field_validator("user_ids")
+    @classmethod
+    def reject_duplicate_ids(cls, value: list[UUID]) -> list[UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("user_ids must not contain duplicates")
+        return value
+
+
+class BulkClassMembersResponse(BaseModel):
+    action: str
+    role: str
+    affected_count: int
+
+
 class ClassResponse(BaseModel):
     id: UUID
     name: str
@@ -83,7 +107,9 @@ async def _student_count(class_id: UUID, organization_id: UUID) -> int:
 
 
 @router.get("", response_model=list[ClassResponse])
-async def list_classes(principal: CurrentPrincipal) -> list[ClassResponse]:
+async def list_classes(
+    principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[ClassResponse]:
     require_role(principal, {"STUDENT", "TEACHER", "SCHOOL_ADMIN"})
     async with db_session(principal.organization_id) as session:
         statement = select(SchoolClass).where(
@@ -111,7 +137,18 @@ async def list_classes(principal: CurrentPrincipal) -> list[ClassResponse]:
             .correlate(SchoolClass)
             .scalar_subquery()
         )
-        rows = (await session.execute(statement.add_columns(student_count))).unique().all()
+        rows = (
+            (
+                await session.execute(
+                    statement.add_columns(student_count)
+                    .order_by(SchoolClass.name, SchoolClass.id)
+                    .limit(pagination.limit)
+                    .offset(pagination.offset)
+                )
+            )
+            .unique()
+            .all()
+        )
 
     return [
         ClassResponse(
@@ -208,7 +245,9 @@ async def get_class(class_id: UUID, principal: CurrentPrincipal) -> ClassRespons
 
 
 @router.get("/{class_id}/students", response_model=list[StudentResponse])
-async def list_students(class_id: UUID, principal: CurrentPrincipal) -> list[StudentResponse]:
+async def list_students(
+    class_id: UUID, principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[StudentResponse]:
     async with db_session(principal.organization_id) as session:
         school_class = await load_class(session, principal, class_id)
         if school_class is None:
@@ -225,6 +264,7 @@ async def list_students(class_id: UUID, principal: CurrentPrincipal) -> list[Stu
         )
         if principal.role == "STUDENT":
             statement = statement.where(User.id == principal.user_id)
+        statement = statement.limit(pagination.limit).offset(pagination.offset)
         students = (await session.scalars(statement)).all()
     return [
         StudentResponse(id=student.id, email=student.email, display_name=student.display_name)
@@ -250,6 +290,7 @@ async def add_student(
                 Membership.organization_id == principal.organization_id,
                 Membership.role == "STUDENT",
                 Membership.is_active.is_(True),
+                Membership.activated_at.is_not(None),
             )
         )
         if student is None:
@@ -301,6 +342,7 @@ async def add_teacher(
                 Membership.organization_id == principal.organization_id,
                 Membership.role == "TEACHER",
                 Membership.is_active.is_(True),
+                Membership.activated_at.is_not(None),
             )
         )
         if teacher is None:
@@ -338,3 +380,201 @@ async def add_teacher(
         display_name=teacher.display_name,
         can_edit=payload.can_edit,
     )
+
+
+@router.delete("/{class_id}/students/{user_id}", status_code=204)
+async def remove_student(class_id: UUID, user_id: UUID, principal: CurrentPrincipal) -> None:
+    require_role(principal, {"SCHOOL_ADMIN"})
+    async with db_session(principal.organization_id) as session:
+        await load_class(session, principal, class_id)
+        result = await session.execute(
+            delete(ClassMembership).where(
+                ClassMembership.organization_id == principal.organization_id,
+                ClassMembership.class_id == class_id,
+                ClassMembership.student_user_id == user_id,
+            )
+        )
+        if not result.rowcount:
+            raise NotFoundError()
+        session.add(
+            AuditLog(
+                organization_id=principal.organization_id,
+                actor_user_id=principal.user_id,
+                action="class.student_remove",
+                resource_type="class_membership",
+                resource_id=str(user_id),
+                event_metadata={"class_id": str(class_id)},
+            )
+        )
+
+
+@router.delete("/{class_id}/teachers/{user_id}", status_code=204)
+async def remove_teacher(class_id: UUID, user_id: UUID, principal: CurrentPrincipal) -> None:
+    require_role(principal, {"SCHOOL_ADMIN"})
+    async with db_session(principal.organization_id) as session:
+        await load_class(session, principal, class_id)
+        result = await session.execute(
+            delete(TeacherClassAssignment).where(
+                TeacherClassAssignment.organization_id == principal.organization_id,
+                TeacherClassAssignment.class_id == class_id,
+                TeacherClassAssignment.teacher_user_id == user_id,
+            )
+        )
+        if not result.rowcount:
+            raise NotFoundError()
+        session.add(
+            AuditLog(
+                organization_id=principal.organization_id,
+                actor_user_id=principal.user_id,
+                action="class.teacher_remove",
+                resource_type="teacher_class_assignment",
+                resource_id=str(user_id),
+                event_metadata={"class_id": str(class_id)},
+            )
+        )
+
+
+@router.post("/{class_id}/members/bulk", response_model=BulkClassMembersResponse)
+async def bulk_class_members(
+    class_id: UUID,
+    payload: BulkClassMembersRequest,
+    principal: CurrentPrincipal,
+) -> BulkClassMembersResponse:
+    """Apply one bounded roster change transactionally; mixed-tenant IDs fail closed."""
+    require_role(principal, {"SCHOOL_ADMIN"})
+    async with db_session(principal.organization_id) as session:
+        await load_class(session, principal, class_id)
+        users = (
+            await session.scalars(
+                select(User)
+                .join(Membership, Membership.user_id == User.id)
+                .where(
+                    User.id.in_(payload.user_ids),
+                    User.is_active.is_(True),
+                    Membership.organization_id == principal.organization_id,
+                    Membership.role == payload.role,
+                    Membership.is_active.is_(True),
+                    Membership.activated_at.is_not(None),
+                )
+            )
+        ).all()
+        if {user.id for user in users} != set(payload.user_ids):
+            raise NotFoundError()
+
+        if payload.role == "STUDENT":
+            existing = set(
+                (
+                    await session.scalars(
+                        select(ClassMembership.student_user_id).where(
+                            ClassMembership.organization_id == principal.organization_id,
+                            ClassMembership.class_id == class_id,
+                            ClassMembership.student_user_id.in_(payload.user_ids),
+                        )
+                    )
+                ).all()
+            )
+            if payload.action == "ADD":
+                if existing:
+                    raise ConflictError("Některý žák je již ve třídě.")
+                for user_id in payload.user_ids:
+                    session.add(
+                        ClassMembership(
+                            organization_id=principal.organization_id,
+                            class_id=class_id,
+                            student_user_id=user_id,
+                        )
+                    )
+            else:
+                if existing != set(payload.user_ids):
+                    raise NotFoundError()
+                await session.execute(
+                    delete(ClassMembership).where(
+                        ClassMembership.organization_id == principal.organization_id,
+                        ClassMembership.class_id == class_id,
+                        ClassMembership.student_user_id.in_(payload.user_ids),
+                    )
+                )
+        else:
+            existing = set(
+                (
+                    await session.scalars(
+                        select(TeacherClassAssignment.teacher_user_id).where(
+                            TeacherClassAssignment.organization_id == principal.organization_id,
+                            TeacherClassAssignment.class_id == class_id,
+                            TeacherClassAssignment.teacher_user_id.in_(payload.user_ids),
+                        )
+                    )
+                ).all()
+            )
+            if payload.action == "ADD":
+                if existing:
+                    raise ConflictError("Některý učitel je již ke třídě přiřazen.")
+                for user_id in payload.user_ids:
+                    session.add(
+                        TeacherClassAssignment(
+                            organization_id=principal.organization_id,
+                            class_id=class_id,
+                            teacher_user_id=user_id,
+                            can_edit=payload.can_edit,
+                        )
+                    )
+            else:
+                if existing != set(payload.user_ids):
+                    raise NotFoundError()
+                await session.execute(
+                    delete(TeacherClassAssignment).where(
+                        TeacherClassAssignment.organization_id == principal.organization_id,
+                        TeacherClassAssignment.class_id == class_id,
+                        TeacherClassAssignment.teacher_user_id.in_(payload.user_ids),
+                    )
+                )
+        session.add(
+            AuditLog(
+                organization_id=principal.organization_id,
+                actor_user_id=principal.user_id,
+                action=f"class.members_bulk_{payload.action.lower()}",
+                resource_type="class",
+                resource_id=str(class_id),
+                event_metadata={"role": payload.role, "affected_count": len(payload.user_ids)},
+            )
+        )
+    return BulkClassMembersResponse(
+        action=payload.action, role=payload.role, affected_count=len(payload.user_ids)
+    )
+
+
+@router.get("/{class_id}/teachers", response_model=list[TeacherResponse])
+async def list_teachers(
+    class_id: UUID, principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[TeacherResponse]:
+    require_role(principal, {"TEACHER", "SCHOOL_ADMIN"})
+    async with db_session(principal.organization_id) as session:
+        school_class = await load_class(session, principal, class_id)
+        if school_class is None:
+            raise NotFoundError()
+        rows = (
+            await session.execute(
+                select(User, TeacherClassAssignment)
+                .join(
+                    TeacherClassAssignment,
+                    TeacherClassAssignment.teacher_user_id == User.id,
+                )
+                .where(
+                    TeacherClassAssignment.organization_id == principal.organization_id,
+                    TeacherClassAssignment.class_id == class_id,
+                    User.is_active.is_(True),
+                )
+                .order_by(User.display_name, User.id)
+                .limit(pagination.limit)
+                .offset(pagination.offset)
+            )
+        ).all()
+    return [
+        TeacherResponse(
+            id=teacher.id,
+            email=teacher.email,
+            display_name=teacher.display_name,
+            can_edit=assignment.can_edit,
+        )
+        for teacher, assignment in rows
+    ]

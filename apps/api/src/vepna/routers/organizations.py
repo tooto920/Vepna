@@ -8,6 +8,7 @@ from vepna.auth_deps import CurrentPrincipal
 from vepna.db import db_session
 from vepna.errors import NotFoundError
 from vepna.models import Membership, Organization, User
+from vepna.pagination import PaginationParams
 from vepna.policy import require_role
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
@@ -48,7 +49,9 @@ async def current_organization(principal: CurrentPrincipal) -> OrganizationRespo
 
 
 @router.get("/current/members", response_model=list[OrganizationMemberResponse])
-async def current_members(principal: CurrentPrincipal) -> list[OrganizationMemberResponse]:
+async def current_members(
+    principal: CurrentPrincipal, pagination: PaginationParams
+) -> list[OrganizationMemberResponse]:
     require_role(principal, {"SCHOOL_ADMIN"})
     async with db_session(principal.organization_id) as session:
         rows = (
@@ -61,6 +64,8 @@ async def current_members(principal: CurrentPrincipal) -> list[OrganizationMembe
                     User.is_active.is_(True),
                 )
                 .order_by(User.display_name, User.id)
+                .limit(pagination.limit)
+                .offset(pagination.offset)
             )
         ).all()
     return [

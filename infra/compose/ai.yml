@@ -1,0 +1,27 @@
+services:
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - vepna_ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    networks: [vepna]
+
+  api:
+    environment:
+      VEPNA_AI_ENABLED: "true"
+      VEPNA_AI_PROVIDER: ollama
+      VEPNA_AI_BASE_URL: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  vepna_ollama_data:

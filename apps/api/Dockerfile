@@ -12,7 +12,8 @@ COPY scripts ./scripts
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
 
-RUN pip install --no-cache-dir . \
+RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 \
+    && pip install --no-cache-dir . \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin vepna
 
 USER vepna

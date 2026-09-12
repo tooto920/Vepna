@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Vepna — AI-powered programming education platform (API)"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi==0.115.6",
+    "fastapi==0.141.1",
+    "starlette==1.6.0",
     "uvicorn[standard]==0.32.1",
     "pydantic==2.9.2",
     "pydantic-settings==2.6.1",
@@ -15,16 +16,22 @@ dependencies = [
     "structlog==24.4.0",
     "prometheus-client==0.21.0",
     "argon2-cffi==23.1.0",
+    "cryptography==50.0.1",
+    "pyotp==2.10.0",
+    "webauthn==3.0.0",
     "uuid6==2024.7.10",
     "httpx==0.27.2",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==8.3.3",
-    "pytest-asyncio==0.24.0",
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
     "mypy==1.13.0",
     "ruff==0.7.4",
+    "bandit==1.9.4",
+    "pip-audit==2.10.1",
+    "httpx2==2.12.0",
 ]
 
 [build-system]
@@ -70,7 +77,7 @@ files = ["src"]
 plugins = []
 
 [[tool.mypy.overrides]]
-module = ["argon2.*", "uuid6.*", "prometheus_client.*"]
+module = ["argon2.*", "pyotp.*", "uuid6.*", "prometheus_client.*", "webauthn.*"]
 ignore_missing_imports = true
 
 # -----------------------------------------------------------------------------

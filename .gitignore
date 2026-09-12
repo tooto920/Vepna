@@ -17,10 +17,14 @@ htmlcov/
 # --- Node / Next.js ---
 node_modules/
 .next/
+.next.*-recovery-*/
 out/
 *.tsbuildinfo
 .eslintcache
 .npm/
+playwright-report/
+test-results/
+blob-report/
 
 # --- Environment & secrets ---
 .env

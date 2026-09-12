@@ -34,9 +34,11 @@
   /* --- Accent (petrol/teal — used sparingly: actions, links, focus) ------- */
   --accent-50: #f0fdfa;
   --accent-100: #ccfbf1;
+  --accent-200: #99f6e4;
   --accent-600: #0d9488;
   --accent-700: #0f766e; /* primary action bg / link text   5.3:1 on white */
   --accent-800: #115e59; /* hover state                     6.8:1 on white */
+  --accent-900: #134e4a;
 
   /* --- Semantic pairs ------------------------------------------------------
      "-bg" tints pair with "-text" foregrounds (contrast-checked ≥ 4.5:1).
@@ -107,5 +109,6 @@
 
   /* --- Layout ---------------------------------------------------------------- */
   --container-max: 1120px;
+  --container-wide: 1280px;
   --header-height: 64px;
 }

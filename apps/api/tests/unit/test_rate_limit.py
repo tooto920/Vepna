@@ -77,3 +77,28 @@ async def test_production_fails_closed_when_redis_is_unavailable(
 
     with pytest.raises(ServiceUnavailableError):
         await rate_limit.enforce_login_rate_limit(_request(), "student@example.com")
+
+
+@pytest.mark.asyncio
+async def test_development_fallback_still_blocks_repeated_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        environment="test",
+        login_ip_limit_per_hour=2,
+        login_account_limit_per_hour=2,
+    )
+    monkeypatch.setattr(rate_limit, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        rate_limit,
+        "_redis_client",
+        lambda _url: _Redis(ConnectionError("connection refused")),
+    )
+    await rate_limit.reset_local_rate_limiter()
+
+    await rate_limit.enforce_login_rate_limit(_request(), "student@example.com")
+    await rate_limit.enforce_login_rate_limit(_request(), "student@example.com")
+    with pytest.raises(RateLimitError):
+        await rate_limit.enforce_login_rate_limit(_request(), "student@example.com")
+
+    await rate_limit.reset_local_rate_limiter()

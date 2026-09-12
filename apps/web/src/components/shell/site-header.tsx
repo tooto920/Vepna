@@ -1,31 +1,17 @@
 import Link from "next/link";
+import { BrandLogo } from "@/components/brand/brand-logo";
 import { MobileNav } from "@/components/shell/mobile-nav";
 import { buttonStyles } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 
 /** Single source of truth for top-level navigation. */
 export const NAV_ITEMS = [
   { href: "/#platforma", label: "Platforma" },
   { href: "/#pro-skoly", label: "Pro školy" },
   { href: "/#bezpecnost", label: "Bezpečnost" },
-  { href: "/learn", label: "Výuka" },
+  { href: "/demo", label: "Demo" },
   { href: "/status", label: "Stav systému" },
 ] as const;
-
-function BrandMark() {
-  return (
-    <span className="flex items-center gap-2">
-      <span
-        aria-hidden="true"
-        className="flex size-7 items-center justify-center rounded-sm bg-accent-700 text-body-sm font-bold text-white"
-      >
-        v
-      </span>
-      <span className="text-h3 font-semibold tracking-tight text-ink-900">
-        vepna<span className="text-accent-600">.</span>
-      </span>
-    </span>
-  );
-}
 
 /**
  * Application shell header.
@@ -42,11 +28,11 @@ export function SiteHeader() {
             aria-label="Vepna — domovská stránka"
             className="-m-2 flex items-center rounded-sm p-2"
           >
-            <BrandMark />
+            <BrandLogo priority className="h-9 w-auto md:h-10" />
           </Link>
 
           {/* Desktop navigation */}
-          <nav aria-label="Hlavní navigace" className="hidden md:block">
+          <nav aria-label="Hlavní navigace" className="hidden lg:block">
             <ul className="flex items-center gap-1">
               {NAV_ITEMS.map((item) => (
                 <li key={item.href}>
@@ -62,26 +48,16 @@ export function SiteHeader() {
           </nav>
 
           <div className="flex items-center gap-2">
-            <Link
-              href="/login"
-              className={buttonStyles({
-                variant: "ghost",
-                size: "sm",
-                className: "hidden sm:inline-flex",
-              })}
-            >
-              Přihlásit se
-            </Link>
-            <Link
-              href="/status"
-              className={buttonStyles({
-                variant: "secondary",
-                size: "sm",
-                className: "hidden sm:inline-flex",
-              })}
-            >
-              Stav systému
-            </Link>
+            <span className="hidden sm:block">
+              <Link href="/login" className={buttonStyles({ variant: "ghost", size: "sm" })}>
+                Přihlásit se
+              </Link>
+            </span>
+            <span className="hidden sm:block">
+              <Link href="/demo" className={buttonStyles({ variant: "dark", size: "sm", className: "group" })}>
+                Vyzkoušet demo <Icon name="arrow" className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            </span>
             <MobileNav />
           </div>
         </div>

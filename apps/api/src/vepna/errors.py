@@ -49,6 +49,32 @@ class AuthenticationError(VepnaError):
     public_message = "Neplatné přihlašovací údaje."
 
 
+class ActivationError(VepnaError):
+    """Generic activation failure that never distinguishes token state."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    public_message = "Aktivační odkaz je neplatný nebo vypršel."
+
+
+class PasswordResetError(VepnaError):
+    """Generic reset failure that never distinguishes token state."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    public_message = "Odkaz pro změnu hesla je neplatný nebo vypršel."
+
+
+class PasswordResetRequiredError(VepnaError):
+    """A valid credential was proven, but policy requires account recovery."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    public_message = "Před přihlášením je nutné bezpečně změnit heslo."
+
+
+class CsrfError(VepnaError):
+    status_code = status.HTTP_403_FORBIDDEN
+    public_message = "Bezpečnostní token požadavku je neplatný."
+
+
 class ConflictError(VepnaError):
     status_code = status.HTTP_409_CONFLICT
     public_message = "Požadavek koliduje se stávajícím stavem."
@@ -72,12 +98,23 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(VepnaError)
     async def handle_vepna_error(request: Request, exc: VepnaError) -> JSONResponse:
         trace_id = uuid.uuid4().hex[:12]
+        principal = getattr(request.state, "security_principal", None)
         logger.info(
             "domain_error",
             error_type=type(exc).__name__,
             path=request.url.path,
             trace_id=trace_id,
         )
+        if principal is not None and isinstance(exc, ForbiddenError | NotFoundError):
+            logger.warning(
+                "authorization_denied",
+                actor_user_id=str(principal.user_id),
+                organization_id=str(principal.organization_id),
+                path=request.url.path,
+                method=request.method,
+                decision="deny",
+                trace_id=trace_id,
+            )
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(type(exc).__name__, exc.public_message, trace_id),

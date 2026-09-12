@@ -14,7 +14,7 @@ class names.
 
 import asyncio
 import math
-import random
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -149,8 +149,9 @@ def _default_classify(exc: Exception) -> Exception:
 
 def _backoff_delay(*, attempt: int, policy: RetryPolicy, retry_after_s: float | None) -> float:
     """Exponential backoff with full jitter; server Retry-After wins when larger."""
-    exp = min(policy.max_delay_s, policy.base_delay_s * (2 ** (attempt - 1)))
-    jittered = random.uniform(0, exp)
+    exponent = max(0, attempt - 1)
+    exp: float = min(policy.max_delay_s, policy.base_delay_s * (2.0**exponent))
+    jittered: float = (secrets.randbelow(1_000_001) / 1_000_000.0) * exp
     if retry_after_s is not None:
         return max(jittered, min(retry_after_s, policy.max_delay_s))
     return jittered
@@ -210,7 +211,8 @@ async def execute_with_retries(
                     await breaker.record_success()
                 return result
 
-        assert last_transient is not None  # loop only exits here after a failure
+        if last_transient is None:  # defensive invariant; loop exits here only after failure
+            raise RuntimeError("retry executor exited without a result or failure")
         if breaker is not None:
             await breaker.record_failure()
         raise (

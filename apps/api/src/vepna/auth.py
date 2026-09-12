@@ -21,14 +21,27 @@ _password_hasher = PasswordHasher()
 
 
 @dataclass(frozen=True, slots=True)
+class AuthenticatedPrincipal:
+    """A normal identity session; tenant context is optional for platform-only users."""
+
+    session_id: UUID
+    user_id: UUID
+    organization_id: UUID | None
+    role: str | None
+    expires_at: datetime
+    platform_operator: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class SessionPrincipal:
-    """The minimum trusted identity attached to a request."""
+    """A tenant-bound identity safe to inject into ordinary school APIs."""
 
     session_id: UUID
     user_id: UUID
     organization_id: UUID
     role: str
     expires_at: datetime
+    platform_operator: bool = False
 
 
 def normalize_email(value: str) -> str:
@@ -61,6 +74,11 @@ def new_session_token() -> str:
     return secrets.token_urlsafe(_SESSION_TOKEN_BYTES)
 
 
+def new_csrf_token() -> str:
+    """Return an unpredictable double-submit token for browser mutations."""
+    return secrets.token_urlsafe(_SESSION_TOKEN_BYTES)
+
+
 def hash_session_token(token: str) -> bytes:
     if not token or len(token) > 512:
         return b""
@@ -69,6 +87,25 @@ def hash_session_token(token: str) -> bytes:
 
 def session_cookie_name(settings: Settings) -> str:
     return "__Host-vepna_session" if settings.is_production else "vepna_session"
+
+
+def csrf_cookie_name(settings: Settings) -> str:
+    return "__Host-vepna_csrf" if settings.is_production else "vepna_csrf"
+
+
+def organization_cookie_name(settings: Settings) -> str:
+    """Return the tenant-selector cookie used before the session RLS lookup.
+
+    The selector is not trusted as identity: authentication still requires a
+    matching opaque session token in the selected organization. A forged
+    selector can therefore only make authentication fail closed.
+    """
+    return "__Host-vepna_org" if settings.is_production else "vepna_org"
+
+
+def platform_user_cookie_name(settings: Settings) -> str:
+    """Untrusted selector for resolving membership-free platform sessions."""
+    return "__Host-vepna_platform_user" if settings.is_production else "vepna_platform_user"
 
 
 def session_expiry(settings: Settings, *, now: datetime | None = None) -> datetime:

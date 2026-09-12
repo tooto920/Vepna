@@ -1,5 +1,6 @@
 """Small, framework-independent HTTP hardening middleware."""
 
+import secrets
 from collections.abc import Iterable
 from typing import ClassVar
 
@@ -45,21 +46,36 @@ class SecurityHeadersMiddleware:
 
 
 class OriginValidationMiddleware:
-    """Reject cross-site state changes when a session cookie is present.
+    """Reject cross-origin state changes and protect cookie sessions.
 
-    SameSite=Lax remains the primary browser control. This explicit Origin
-    check protects cookie-authenticated JSON mutations from a compromised or
-    misconfigured client and keeps command-line clients working when they do
-    not send an Origin header. A future CSRF token can be layered on without
-    changing route handlers.
+    SameSite and Origin validation provide defense in depth. The double-submit
+    token is mandatory for every cookie-authenticated mutation, including
+    requests without an Origin header, so non-browser clients must echo the
+    CSRF cookie in ``X-CSRF-Token`` too.
     """
 
     _UNSAFE_METHODS: ClassVar[frozenset[bytes]] = frozenset({b"POST", b"PUT", b"PATCH", b"DELETE"})
 
-    def __init__(self, app: ASGIApp, *, allowed_origins: Iterable[str], cookie_name: str) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allowed_origins: Iterable[str],
+        cookie_name: str,
+        csrf_cookie_name: str,
+    ) -> None:
         self.app = app
         self.allowed_origins = frozenset(allowed_origins)
         self.cookie_name = cookie_name.encode("latin-1")
+        self.csrf_cookie_name = csrf_cookie_name.encode("latin-1")
+
+    @staticmethod
+    def _cookie_value(cookie_header: bytes, name: bytes) -> bytes | None:
+        for part in cookie_header.split(b";"):
+            key, separator, value = part.strip().partition(b"=")
+            if separator and key == name:
+                return value
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -71,23 +87,48 @@ class OriginValidationMiddleware:
 
         headers = {name.lower(): value for name, value in scope.get("headers", [])}
         cookie_header = headers.get(b"cookie", b"")
-        has_session_cookie = any(
-            part.strip().startswith(self.cookie_name + b"=") for part in cookie_header.split(b";")
-        )
         origin = headers.get(b"origin")
-        if has_session_cookie and origin is not None:
+        if origin is not None:
             try:
                 origin_text = origin.decode("latin-1")
             except UnicodeDecodeError:
                 origin_text = ""
             if origin_text not in self.allowed_origins:
+                trace_id = secrets.token_hex(6)
                 return await JSONResponse(
                     status_code=403,
                     content={
                         "error": {
                             "code": "CSRFOriginError",
                             "message": "Požadavek z tohoto zdroje není povolen.",
+                            "trace_id": trace_id,
                         }
                     },
                 )(scope, receive, send)
+
+        has_session_cookie = self._cookie_value(cookie_header, self.cookie_name) is not None
+        if not has_session_cookie:
+            await self.app(scope, receive, send)
+            return
+
+        cookie_token = self._cookie_value(cookie_header, self.csrf_cookie_name)
+        header_token = headers.get(b"x-csrf-token")
+        if (
+            cookie_token is None
+            or header_token is None
+            or len(cookie_token) < 32
+            or len(cookie_token) > 512
+            or not secrets.compare_digest(cookie_token, header_token)
+        ):
+            trace_id = secrets.token_hex(6)
+            return await JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "CSRFTokenError",
+                        "message": "Bezpečnostní token požadavku je neplatný.",
+                        "trace_id": trace_id,
+                    }
+                },
+            )(scope, receive, send)
         await self.app(scope, receive, send)

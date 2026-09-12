@@ -6,12 +6,14 @@ Security is a top-level requirement, not a phase. This document is the reference
 for every implementation decision; deviations require an ADR.
 
 Implementation note: identity/domain models, tenant RLS, opaque server-side
-sessions, idle+absolute expiry, Redis-backed login throttling, Origin
-validation, login/logout/me routes, object-level policies, strict request
-schemas and audit events for the first workflow are implemented and covered by
-unit/adversarial tests. Uploads, distributed non-auth rate-limits, MFA, CSRF
-double-submit tokens, and AI tutor routes remain pre-production design work;
-they must not be treated as implemented controls yet.
+sessions, idle+absolute expiry, Redis-backed login throttling with a bounded
+development fallback, Origin validation, session listing/revocation,
+object-level policies, strict request schemas, audit events and server-bound
+double-submit CSRF protection for the first workflow are implemented and covered
+by unit/adversarial tests. The first AI Tutor slice adds server-authorized
+context, persistent RLS tables, bounded input/output and Redis quotas. Uploads,
+MFA, global API rate limits, RAG and advanced model-output safety remain
+pre-production work; they must not be treated as implemented controls yet.
 
 ---
 
@@ -51,7 +53,7 @@ Everything crossing a boundary is authenticated, validated, size-capped, and log
 | T3 | Credential stuffing / brute force | school email lists, weak shared passwords | account takeover | Argon2id; per-account + per-IP adaptive lockout; breached-password blocklist; generic errors; optional CAPTCHA after threshold |
 | T4 | Session theft/hijack | shared lab computers, XSS, network | impersonation | httpOnly+Secure+`__Host-` cookies; SameSite=Lax; idle+absolute expiry; session list & remote logout; CSP blocks XSS payload exfil; re-auth for sensitive ops |
 | T5 | SQL injection | any input reaching SQL | full DB compromise | SQLAlchemy parameterized queries only; no string-built SQL; RLS limits blast radius even if bypassed; bandit + code review gate |
-| T6 | XSS | stored content (lesson markdown, feedback, filenames) | session theft, defacement | React auto-escaping; no `dangerouslySetInnerHTML`; markdown rendered through allowlist sanitizer; strict CSP with nonces; cookie flags make stolen JS useless for session reading |
+| T6 | XSS | stored content (lesson markdown, feedback, filenames) | session theft, defacement | React auto-escaping; no `dangerouslySetInnerHTML`; response hardening headers; cookie flags prevent JavaScript from reading session tokens. A nonce-based web CSP remains a pre-production task. |
 | T7 | CSRF | cross-site form posts | state changes as victim | SameSite=Lax + double-submit CSRF token + Origin validation on mutations |
 | T8 | SSRF | URL-fetch features | internal network access | v1 has NO user-supplied URL fetching. If added later: scheme/IP allowlist, DNS-pinning, egress proxy |
 | T9 | Malicious file upload | teacher/student uploads | malware in school, parser RCE | extension+magic-byte allowlist; size caps; ClamAV; parsers run in network-isolated containers with CPU/mem/time caps; ZIP-bomb guards; quarantine bucket |
@@ -81,13 +83,15 @@ Everything crossing a boundary is authenticated, validated, size-capped, and log
 ### 4.2 Sessions
 - Opaque 256-bit random token (`secrets.token_urlsafe(32)`), delivered as
   `__Host-vepna_session` cookie: `HttpOnly; Secure; SameSite=Lax; Path=/`.
+- A separate HttpOnly `__Host-vepna_org` selector establishes PostgreSQL RLS
+  before the session lookup. Authentication still requires the opaque token
+  to match a session in that tenant, so selector tampering fails closed.
 - Server stores SHA-256(token) only. Lookup by hash → constant-time compare.
-- Expiry: idle 12 h (school day + evening homework), absolute 30 days,
-  both enforced server-side.
+- Expiry defaults: idle 12 h and absolute 12 h, both configurable and enforced
+  server-side. Session activity is touched at a bounded five-minute interval.
 - Rotation on login, MFA elevation, password change, role change.
-- Students see active sessions ("Moje zařízení") and can revoke; SCHOOL_ADMIN can
-  force-revoke any user's sessions (audited).
-- Concurrent-session cap per user (default 5) to blunt credential sharing.
+- Users can list and revoke only their own active sessions. Administrative
+  force-revocation and concurrent-session caps remain pre-production work.
 
 ### 4.3 MFA
 - **TOTP mandatory** for `SCHOOL_ADMIN` and `PLATFORM_ADMIN`, opt-in for teachers.
@@ -153,10 +157,12 @@ an integration test asserting the exact outcome (see OPERATIONS §3.3).
 ### 5.3 Multi-tenant isolation summary
 Three independent layers (details: DATABASE-DESIGN §6):
 1. Application scoping + policy module (business logic).
-2. PostgreSQL RLS with `SET LOCAL app.org_id` per transaction.
-3. Adversarial test suite: for every tenant-scoped endpoint, an automated test
-   asserts that Actor(School A) requesting Object(School B) yields 404 and logs
-   `IDOR_BLOCKED`. Runs in CI on every PR. A red build cannot merge.
+2. PostgreSQL RLS with `SET LOCAL app.org_id` per transaction, including
+   memberships, sessions, audit data and every learning-domain table.
+3. Adversarial unit/API tests plus live PostgreSQL RLS tests in CI. The current
+   vertical slice covers forged identities, role escalation, student ownership,
+   assigned-class access and cross-tenant row visibility; a generated full
+   authorization-matrix suite remains future work.
 
 ## 6. Input & Output Security
 
@@ -164,31 +170,38 @@ Three independent layers (details: DATABASE-DESIGN §6):
 |---|---|
 | Validation | Pydantic v2 strict schemas; unknown fields rejected; length/format/range bounds on everything |
 | SQLi | ORM/Core parameter binding only; raw SQL forbidden by lint rule except reviewed migrations |
-| XSS | React escaping; sanitizer allowlist for lesson/material markdown (`rehype-sanitize` schema); strict CSP: `default-src 'self'; script-src 'self' 'nonce-{r}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` |
-| CSRF | double-submit token (`vepna_csrf` cookie + `X-CSRF-Token` header) + Origin check on all mutating routes |
-| Headers | HSTS (≥180 d, preload), X-Content-Type-Options nosniff, Referrer-Policy strict-origin-when-cross-origin, Permissions-Policy minimal |
+| XSS | React escaping, no `dangerouslySetInnerHTML`, HttpOnly session cookie and web hardening headers. Rich markdown rendering and a nonce-based web CSP are not implemented yet. |
+| CSRF | per-session hashed double-submit token (`vepna_csrf` cookie + `X-CSRF-Token` header) + Origin check on all cookie-authenticated mutations |
+| Headers | API: nosniff, restrictive API CSP, Referrer-Policy, Permissions-Policy and production HSTS. Web: nosniff, DENY framing, Referrer-Policy, Permissions-Policy and COOP. TLS-proxy CSP/HSTS policy still needs deployment verification. |
 | Redirects | no open redirects; redirect targets allowlisted |
 | Error handling | global handlers → structured log + generic client message; stack traces never leave the server; no silent exception swallowing (lint-enforced) |
-| Request size | body caps per route class (JSON 256 KB, code 64 KB, uploads per §8) |
+| Request size | explicit schema caps, including 64 KiB submission code/lesson content, bounded collections/pagination and bounded provider prompts. A proxy/global request-body cap remains a deployment task. |
 
 ## 7. Rate Limiting & Anti-Abuse
 
-Redis token buckets (Lua script), keyed hierarchically:
+Implemented now: Redis fixed-window counters limit login attempts by source IP
+and normalized account hash. Production fails closed when Redis is unavailable;
+development/test uses a bounded single-process fallback that is explicitly not
+distributed or durable.
 
-| Scope | Route class | Default limit |
+| Scope | Route class | Default limit | Status |
 |---|---|---|
-| IP | auth endpoints | 20 req/hour burst 10 |
-| Account | login | 10 failures/hour (§4.4) |
-| User | AI tutor messages | 30/hour + daily quota from license features |
-| Org | AI jobs pending | concurrent cap (license feature, default 5) |
-| User | uploads | 50 files/hour |
-| User | exports | 5/day |
-| IP | global | 600 req/min soft (protects infra, not a security boundary) |
+| IP | login attempts | 20/hour | implemented |
+| Account | login attempts | 10/hour | implemented |
+| User | AI tutor messages | 30/hour | implemented (Redis; bounded dev fallback) |
+| Org | AI tutor messages | 500/day | implemented (Redis; bounded dev fallback) |
+| Org | AI requests in flight | 5 concurrent | implemented (Redis lease; bounded dev fallback) |
+| User | uploads/exports | product-specific caps | roadmap |
+| IP | global API | edge/application cap | roadmap |
 
 Responses: `429` + `Retry-After`; repeated abuse raises security_events and can
 trigger temporary org-level throttle (graceful banner, not hard error page).
 
 ## 8. File Upload Security Pipeline
+
+**Not implemented in the current vertical slice.** The old demo-only upload
+server action was removed so it cannot be mistaken for a secure production
+pipeline. The following controls are mandatory before adding a real upload API:
 
 1. **Request**: teacher-only; declared filename/size/mime validated against allowlist
    (pdf, docx, md, txt, py, ipynb, png, jpg, zip ≤ 100 MB default).
